@@ -138,23 +138,62 @@ and omits `--serverMode partialSemantic`. Look for this entry in the same log:
 [typescript-plugin-gecko-idl-docs] Activated with TypeScript 6.0.3
 ```
 
-The hover shows the existing method signature and the IDL comment describing
-the arrays accepted by `entries`, including the `locale` and `override`
-entry forms. Also check these hovers in `render-addon-proto`:
+Check these four hovers in `render-addon-proto`:
 
-- In `extension/shared/browser.mjs`, hover `version` in `Services.appinfo.version`.
-  The comment describes the XUL application's version.
-- In `extension/api/parent/ext-render-settings.js`, hover `ALLOW_SCRIPT` in
-  `Ci.nsIAboutModule.ALLOW_SCRIPT`. The comment describes when scripting is
-  enabled for an `about:` URI.
-- In `extension/shared/browser.mjs`, hover `createBrowser`. The add-on's existing
-  JSDoc starts with “A browser for a site.”
+| File | Symbol | Expected hover |
+| --- | --- | --- |
+| `extension/api/parent/ext-render-panel.js` | `registerChrome` in `startup.registerChrome` | The existing method signature and IDL docs for `entries`, including the four-element `locale` and three-element `override` forms. |
+| `extension/shared/browser.mjs` | `version` in `Services.appinfo.version` | The `nsIXULAppInfo.version: string` signature and a description of the XUL application's version. |
+| `extension/api/parent/ext-render-settings.js` | `ALLOW_SCRIPT` in `Ci.nsIAboutModule.ALLOW_SCRIPT` | The `ALLOW_SCRIPT: 2` signature and an explanation of when scripting is enabled for an `about:` URI. |
+| `extension/shared/browser.mjs` | `createBrowser` | The add-on's existing signature and JSDoc beginning with “A browser for a site.” |
 
 If the log says `Failed to load module`, verify that `location`
 points to the directory containing `node_modules`. The skip message for the
 add-on's existing unnamed `transform` plugin entry is expected. The default
 for `typescript.tsserver.log` is `off`. Restore your previous log setting and
 restart the language server again after the smoke test.
+
+### End-to-end verification
+
+With Git checkouts of the add-on and Firefox, the add-on's dependencies
+installed, and its `.firefox` link in place, run these commands from this
+plugin repository:
+
+```sh
+npm run typecheck
+npx vitest run
+node test/tsserver-smoke.mjs ../render-addon-proto
+```
+
+The smoke test launches the linked Firefox SDK's tsserver twice with the same
+add-on files, once with the plugin disabled and once with it enabled. It checks
+that IDL docs appear with the original signatures and hover ranges, compares
+the complete WebIDL, undocumented XPIDL, and ordinary JavaScript hovers, then
+compares `npm run check` and `npm run lint` by stdout, stderr, and exit status.
+The additional hover cases use an in-memory buffer. The script uses a temporary
+plugin probe directory and leaves the add-on files and Zed settings untouched.
+It checks both checkouts' revisions, local changes, and non-ignored untracked
+files after each pass and stops if the snapshot changed. Keep the installed
+dependencies fixed during the run. Each npm command has a two-minute timeout,
+and the lint comparisons run with the update notifier disabled.
+
+The timing is the `registerChrome` quick-info round trip after an ordinary
+JavaScript hover warms the TypeScript project. The first eligible request can
+include TypeScript work and the initial IDL lookup. Five immediate repeats use
+the same server and its caches.
+
+#### Verification record
+
+On 2026-12-16, all four Zed hovers above matched the expected text in Zed
+1.33.0 with Firefox's TypeScript 6.0.3 SDK. The automated run used plugin
+revision `bd00a3b`, `render-addon-proto` revision `972a7c5`, Firefox revision
+`47c309b`, and Node.js 22.22.2. The TypeScript and Vitest checks passed, and
+both add-on commands produced identical output and exited with status `0`.
+
+| Plugin | First `registerChrome` request | Five repeat requests |
+| --- | ---: | --- |
+| Disabled | 207.6 ms | 0.8, 0.6, 0.7, 0.4, 0.3 ms |
+| Enabled | 391.2 ms | 0.9, 0.6, 0.7, 0.5, 0.4 ms |
 
 ## Out of scope
 

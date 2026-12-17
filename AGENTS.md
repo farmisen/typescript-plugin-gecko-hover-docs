@@ -24,6 +24,8 @@ Firefox's type generator emits the comments itself.
 - Tests: `npx vitest run` for the full suite or `npx vitest run <file> -t "<name>"`
   for a single test. Vitest 5 requires Node.js 22.12 or later in the 22.x series,
   Node.js 24.x, or Node.js 26 and later.
+- Integration smoke test: `node test/tsserver-smoke.mjs ../render-addon-proto`.
+  See the [end-to-end verification steps](docs/xpidl-hover-docs-brief.md#end-to-end-verification).
 
 There is no build step: the editor loads the CommonJS `.js` source as is. Types live in
 JSDoc (`@param {import('typescript').LanguageService} ...`). No formatter or linter has been
