@@ -45,9 +45,9 @@ brief's "Done when" list is the acceptance checklist.
 ## Plugin gotchas
 
 - The hover path is synchronous: `getQuickInfoAtPosition` returns its value directly, so
-  no promises or async code. Do no network access on hover. Build the interface-to-file
-  index lazily on the first hit (there are a few thousand `.idl` files) and cache parsed
-  files.
+  no promises or async code. Do no network access on hover. Try matching filenames in
+  common Gecko source directories before building the full interface-to-file index.
+  Build the indexes on demand and cache parsed files.
 - Never break a hover. Any error inside the override must fall back to the original quick
   info, and every other language-service method passes through unchanged. A hover that
   isn't XPCOM, or is WebIDL (`WEBIDL_...`), must come back exactly as tsserver returned it.
