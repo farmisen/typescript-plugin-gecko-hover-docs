@@ -1,0 +1,100 @@
+# Brief: show XPIDL doc comments in the editor's hover
+
+## Problem
+
+Hovering a Gecko XPCOM member in an add-on file (say `startup.registerChrome` in
+`extension/api/parent/ext-render-panel.js`) shows its signature but no docs. The
+hover text is only a marker:
+
+```
+(method) amIAddonManagerStartup.registerChrome(manifestURI: nsIURI, entries: any): nsIJSRAIIHelper
+<!-- binding_to(idl, method, XPIDL_amIAddonManagerStartup_registerChrome) -->
+```
+
+The docs exist in the `.idl` file
+(`.firefox/toolkit/mozapps/extensions/amIAddonManagerStartup.idl`). Firefox's
+type generator drops them: `xpcom/idl-parser/xpidl/typescript.py` writes no
+`doccomments` into its `.d.json`, and `tools/ts/build_xpcom.js` writes only the
+`binding_to` marker. Fixing the generator is the long-term fix, to be raised
+with its maintainer first. This is the stopgap until then.
+
+## Goal
+
+A TypeScript language-service plugin that adds the IDL doc comment to the hover
+of any XPCOM interface, method, attribute or constant. It should work in Zed
+first and in any editor whose TypeScript server loads plugins (VS Code
+included). It must not change what `npm run check` reports.
+
+## How it works
+
+A tsserver plugin is a CommonJS module exporting
+`function init({ typescript }) { return { create(info) { ... } } }`. `create`
+returns a proxy of `info.languageService` that overrides
+`getQuickInfoAtPosition`:
+
+1. Call the real `getQuickInfoAtPosition`.
+2. If its `documentation` text holds `binding_to(idl, <kind>, XPIDL_...)`, find
+   the interface and member. Taking them from the declaration's symbol and its
+   parent is safer than splitting the marker on `_`: constants and enums have
+   underscores in their names (`XPIDL_nsIWebNavigation_LOAD_FLAGS_NONE`).
+3. Find the `.idl` that declares `interface <name>` under the Firefox checkout.
+   Build a name-to-file index once, lazily, on the first hit. There are a few
+   thousand `.idl` files.
+4. Pull the member's `/** ... */` comment. Watch for attribute lists between
+   the comment and the declaration (`[implicit_jscontext]`, `[infallible]`,
+   `[must_use]`), and for multi-line signatures.
+5. Return the quick info with the marker swapped for the cleaned-up comment.
+   Optionally add a link to the line on Searchfox
+   (`https://searchfox.org/firefox-main/source/<path>#<line>`).
+
+`init` hands over the editor's own `typescript`, so the plugin needs no
+dependency of its own. The plugin config (`info.config`) can carry the checkout's
+path, `.firefox` by default, resolved against the tsconfig's folder.
+
+Keep it fast: no network on hover, and cache parsed files. Read docs from the
+local checkout, since it matches the code being checked. searchfox-cli is a
+possible fallback for an interface the checkout doesn't have, but it isn't needed
+for a first version.
+
+## Loading it: the part to verify first
+
+TypeScript 6.0.3's server looks for a plugin named in a tsconfig's
+`compilerOptions.plugins` only in its probe locations and in the `node_modules`
+that holds the TypeScript it runs from (`getGlobalPluginSearchPaths` in
+`typescript.js`). In Zed, that's vtsls's bundled TypeScript, not this repo. It
+also refuses a relative path as a plugin name: the name has to be a package
+name. So it needs an editor setting either way. Two ways in:
+
+- **Global plugin, no repo change.** vtsls's `vtsls.tsserver.globalPlugins`
+  setting takes `name`, `location`, `languages` and
+  `enableForWorkspaceTypeScriptVersions`. In Zed, this goes in
+  `lsp.vtsls.settings.vtsls.tsserver.globalPlugins`. The plugin can live
+  anywhere, even outside the repo. Set `languages` to `["javascript"]`.
+- **In the repo.** Put the plugin in a folder like `tools/ts-plugins/xpidl-docs/`
+  with its own `package.json`, add it as a `file:` dev dependency (a new
+  dependency: ask first), list it in `tsconfig.json`'s `plugins` by `name`, and
+  point vtsls's `typescript.tsserver.pluginPaths` at it. A checked-in
+  `.zed/settings.json` could carry that setting for every Zed user.
+
+Try the global plugin first: it proves the idea without touching the repo. To
+see whether it loaded, turn on vtsls's tsserver log
+(`typescript.tsserver.log: "verbose"`) and look for "Enabling plugin" or
+"Failed to load module". The existing `plugins` entry (`transform`, used by
+the type check's `checkRootOnly.js`) has no `name`, so tsserver logs that it
+skips it. That's expected.
+
+## Out of scope
+
+- WebIDL members (`binding_to(idl, attribute, WEBIDL_...)`) come from another
+  generator, `build_dom.js`, and their `.webidl` comments are sparse. Leave them
+  for later.
+- Go-to-definition into the `.idl`.
+- Any change under `.firefox/`.
+
+## Done when
+
+- Hovering `registerChrome` in `ext-render-panel.js` shows the `.idl`'s comment
+  about entries in Zed.
+- An attribute (`Services.appinfo.version`) and a constant also work.
+- `npm run check` and `npm run lint` report the same as before.
+- A non-XPCOM hover (any of this repo's own functions) is unchanged.
