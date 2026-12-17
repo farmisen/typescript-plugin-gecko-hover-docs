@@ -10,6 +10,7 @@ Firefox's type generator emits the comments itself.
 - **Never `git commit` or `git push` without explicit approval for this change.**
 - **Never commit to `main` after the initial commit.** Make a branch for each change and
   open a PR against `main`. The work stops once the PR is open: never merge it.
+- One branch per GitHub issue, named `<issue-number>-<short-slug>`.
 - **Never commit secrets or env files.** `.env*` stays untracked.
 - **Never edit the Firefox checkout** (`../firefox`, linked as `.firefox` in
   `render-addon-proto`). Read it, never change it.
@@ -19,11 +20,9 @@ Firefox's type generator emits the comments itself.
 
 ## Commands
 
-Not set up yet: there is no `package.json`. When creating it, use npm and these scripts,
-and update this section once they exist:
-
 - Typecheck: `npm run typecheck`, which runs `tsc --noEmit` with `checkJs` and `strict`.
-- Test (all): `npx vitest run`. Single test: `npx vitest run <file> -t "<name>"`.
+- Tests are planned. Once set up, run `npx vitest run` for the full suite or
+  `npx vitest run <file> -t "<name>"` for a single test.
 
 There is no build step: the editor loads the CommonJS `.js` source as is. Types live in
 JSDoc (`@param {import('typescript').LanguageService} ...`). No formatter or linter has been

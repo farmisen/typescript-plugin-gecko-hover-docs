@@ -61,27 +61,83 @@ for a first version.
 TypeScript 6.0.3's server looks for a plugin named in a tsconfig's
 `compilerOptions.plugins` only in its probe locations and in the `node_modules`
 that holds the TypeScript it runs from (`getGlobalPluginSearchPaths` in
-`typescript.js`). In Zed, that's vtsls's bundled TypeScript, not this repo. It
-also refuses a relative path as a plugin name: the name has to be a package
-name. So it needs an editor setting either way. Two ways in:
+`typescript.js`). `render-addon-proto` configures vtsls to use the TypeScript
+SDK in the linked Firefox checkout. tsserver expects a package name for the
+plugin. Two ways in:
 
 - **Global plugin, no repo change.** vtsls's `vtsls.tsserver.globalPlugins`
-  setting takes `name`, `location`, `languages` and
-  `enableForWorkspaceTypeScriptVersions`. In Zed, this goes in
-  `lsp.vtsls.settings.vtsls.tsserver.globalPlugins`. The plugin can live
-  anywhere, even outside the repo. Set `languages` to `["javascript"]`.
+  setting takes a package `name` and a `location` where tsserver can resolve it.
+  In Zed, this goes in `lsp.vtsls.settings.vtsls.tsserver.globalPlugins`.
+  Set `enableForWorkspaceTypeScriptVersions` to `true` for the Firefox SDK.
 - **In the repo.** Put the plugin in a folder like `tools/ts-plugins/xpidl-docs/`
   with its own `package.json`, add it as a `file:` dev dependency (a new
   dependency: ask first), list it in `tsconfig.json`'s `plugins` by `name`, and
   point vtsls's `typescript.tsserver.pluginPaths` at it. A checked-in
   `.zed/settings.json` could carry that setting for every Zed user.
 
-Try the global plugin first: it proves the idea without touching the repo. To
-see whether it loaded, turn on vtsls's tsserver log
-(`typescript.tsserver.log: "verbose"`) and look for "Enabling plugin" or
-"Failed to load module". The existing `plugins` entry (`transform`, used by
-the type check's `checkRootOnly.js`) has no `name`, so tsserver logs that it
-skips it. That's expected.
+### Zed smoke test
+
+From this plugin repository, create a dedicated probe directory. The
+`node_modules` symlink lets tsserver find the package by name.
+
+```sh
+probe_dir=$(mktemp -d)
+mkdir "$probe_dir/node_modules"
+ln -s "$PWD" "$probe_dir/node_modules/typescript-plugin-gecko-idl-docs"
+printf '%s\n' "$probe_dir"
+```
+
+In Zed's user settings, merge these keys into the existing settings and set
+`location` to the printed absolute path:
+
+```json
+{
+  "lsp": {
+    "vtsls": {
+      "settings": {
+        "typescript": {
+          "tsserver": { "log": "verbose" }
+        },
+        "vtsls": {
+          "tsserver": {
+            "globalPlugins": [
+              {
+                "name": "typescript-plugin-gecko-idl-docs",
+                "location": "/absolute/path/to/probe-directory",
+                "enableForWorkspaceTypeScriptVersions": true
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+Open `extension/api/parent/ext-render-panel.js` in `render-addon-proto`,
+run `editor: restart language server` from Zed's command palette, and hover
+`registerChrome` to trigger semantic quick info. On macOS, find the tsserver
+log that recorded the hover:
+
+```sh
+rg -n '"command":"quickinfo".*XPIDL_amIAddonManagerStartup_registerChrome' \
+  "$TMPDIR"/tsserver-log-*/tsserver.log
+```
+
+In that log, verify that `Arguments:` points to the Firefox SDK's `tsserver.js`
+and omits `--serverMode partialSemantic`. Look for this entry in the same log:
+
+```text
+[typescript-plugin-gecko-idl-docs] Activated with TypeScript 6.0.3
+```
+
+The activation-only plugin passes through the existing hover, including the
+XPIDL marker. If the log says `Failed to load module`, verify that `location`
+points to the directory containing `node_modules`. The skip message for the
+add-on's existing unnamed `transform` plugin entry is expected. The default
+for `typescript.tsserver.log` is `off`. Restore your previous log setting and
+restart the language server again after the smoke test.
 
 ## Out of scope
 
