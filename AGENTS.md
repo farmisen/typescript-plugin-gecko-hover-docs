@@ -21,8 +21,9 @@ Firefox's type generator emits the comments itself.
 ## Commands
 
 - Typecheck: `npm run typecheck`, which runs `tsc --noEmit` with `checkJs` and `strict`.
-- Tests are planned. Once set up, run `npx vitest run` for the full suite or
-  `npx vitest run <file> -t "<name>"` for a single test.
+- Tests: `npx vitest run` for the full suite or `npx vitest run <file> -t "<name>"`
+  for a single test. Vitest 5 requires Node.js 22.12 or later in the 22.x series,
+  Node.js 24.x, or Node.js 26 and later.
 
 There is no build step: the editor loads the CommonJS `.js` source as is. Types live in
 JSDoc (`@param {import('typescript').LanguageService} ...`). No formatter or linter has been

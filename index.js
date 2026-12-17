@@ -1,16 +1,120 @@
 const { createIdlLookup } = require('./xpidl');
 
-const METHOD_MARKER = /<!--\s*binding_to\(idl,\s*method,\s*XPIDL_(\w+)\)\s*-->/;
+const IDL_MARKER = /<!--\s*binding_to\(idl,/;
+const XPIDL_MARKER = /<!--\s*binding_to\(idl,\s*(interface_name|method|attribute|const|class),\s*XPIDL_(\w+)\)\s*-->/;
 
 /** @type {import('typescript').server.PluginModuleFactory} */
 function init({ typescript }) {
+  /** @type {WeakMap<import('typescript').SourceFile, Map<string, { interfaceName: string, enumName: string }>>} */
+  const enumOwners = new WeakMap();
+
+  /** @param {import('typescript').Node} node */
+  function getGeneratedEnumAlias(node) {
+    if (!typescript.isTypeAliasDeclaration(node) || !typescript.isTypeReferenceNode(node.type) ||
+        !typescript.isIdentifier(node.type.typeName) || !typescript.isModuleBlock(node.parent) ||
+        !typescript.isIdentifier(node.parent.parent.name)) return;
+
+    // Gecko emits `namespace Interface { type Enum = Interface_Enum; }`.
+    const interfaceName = node.parent.parent.name.text;
+    const enumName = node.name.text;
+    const typeName = node.type.typeName;
+    if (`${interfaceName}_${enumName}` === typeName.text) return { interfaceName, enumName, typeName };
+  }
+
+  /** @param {import('typescript').EnumDeclaration} declaration */
+  function getEnumOwner(declaration) {
+    const sourceFile = declaration.getSourceFile();
+    let owners = enumOwners.get(sourceFile);
+    if (!owners) {
+      /** @type {Map<string, { interfaceName: string, enumName: string }>} */
+      const aliases = new Map();
+
+      /** @param {import('typescript').Node} node */
+      function visit(node) {
+        if (typescript.isModuleBlock(node)) {
+          for (const statement of node.statements) {
+            const alias = getGeneratedEnumAlias(statement);
+            if (!alias) continue;
+            const { interfaceName, enumName, typeName } = alias;
+            aliases.set(typeName.text, { interfaceName, enumName });
+          }
+        }
+        if (typescript.isSourceFile(node) || typescript.isModuleDeclaration(node) || typescript.isModuleBlock(node)) {
+          typescript.forEachChild(node, visit);
+        }
+      }
+
+      visit(sourceFile);
+      enumOwners.set(sourceFile, aliases);
+      owners = aliases;
+    }
+    return owners.get(declaration.name.text);
+  }
+
+  /** @param {import('typescript').Node} node */
+  function getInterfaceName(node) {
+    if (typescript.isInterfaceDeclaration(node)) return node.name.text;
+    if (typescript.isTypeAliasDeclaration(node) && typescript.isTypeReferenceNode(node.type) &&
+        typescript.isIdentifier(node.type.typeName) && node.type.typeName.text === 'Callable') return node.name.text;
+  }
+
+  /** @param {import('typescript').Declaration} declaration @param {string} kind @returns {import('./xpidl').IdlTarget | undefined} */
+  function getTarget(declaration, kind) {
+    if (kind === 'interface_name') {
+      const interfaceName = getInterfaceName(declaration);
+      if (interfaceName) return { interfaceName };
+    } else if (kind === 'class' && typescript.isEnumDeclaration(declaration)) {
+      return getEnumOwner(declaration);
+    } else if (kind === 'const' && typescript.isEnumMember(declaration) && typescript.isIdentifier(declaration.name)) {
+      const owner = getEnumOwner(declaration.parent);
+      if (owner) return { ...owner, memberName: declaration.name.text };
+    } else if ((kind === 'method' && typescript.isMethodSignature(declaration)) ||
+        ((kind === 'attribute' || kind === 'const') && typescript.isPropertySignature(declaration))) {
+      const parent = declaration.parent;
+      const owner = typescript.isTypeLiteralNode(parent) && typescript.isTypeReferenceNode(parent.parent)
+        ? parent.parent.parent
+        : parent;
+      const interfaceName = getInterfaceName(owner);
+      if (interfaceName && typescript.isIdentifier(declaration.name)) {
+        return { interfaceName, memberName: declaration.name.text };
+      }
+    }
+  }
+
+  /** @param {import('typescript').TypeChecker} checker @param {import('typescript').Node} name */
+  function getReferencedSymbol(checker, name) {
+    const symbol = checker.getSymbolAtLocation(name);
+    return symbol && (symbol.flags & typescript.SymbolFlags.Alias) ? checker.getAliasedSymbol(symbol) : symbol;
+  }
+
+  /** @param {import('typescript').TypeChecker} checker @param {import('typescript').Node} name */
+  function resolveEnumAlias(checker, name) {
+    const symbol = getReferencedSymbol(checker, name);
+    for (const declaration of symbol?.getDeclarations() ?? []) {
+      const alias = getGeneratedEnumAlias(declaration);
+      if (!alias) continue;
+
+      const enumeration = checker.getSymbolAtLocation(alias.typeName);
+      if (!enumeration?.getDeclarations()?.some((node) =>
+        typescript.isEnumDeclaration(node) && node.getSourceFile() === declaration.getSourceFile(),
+      )) continue;
+
+      const hasMarker = enumeration.getDocumentationComment(checker).some((part) => {
+        const marker = part.text.match(XPIDL_MARKER);
+        return marker?.[1] === 'class' && marker[2] === alias.typeName.text;
+      });
+      if (hasMarker) return { interfaceName: alias.interfaceName, enumName: alias.enumName };
+    }
+  }
+
   /**
    * @param {import('typescript').TypeChecker} checker
    * @param {import('typescript').Identifier | import('typescript').StringLiteralLike} name
+   * @param {string} kind
    * @param {string} binding
    */
-  function resolveMethod(checker, name, binding) {
-    const symbol = checker.getSymbolAtLocation(name);
+  function resolveBinding(checker, name, kind, binding) {
+    const symbol = getReferencedSymbol(checker, name);
     let declarations = symbol?.getDeclarations() ?? [];
     const bindingElement = declarations.find(typescript.isBindingElement);
     if (bindingElement && typescript.isObjectBindingPattern(bindingElement.parent)) {
@@ -31,13 +135,10 @@ function init({ typescript }) {
     }
 
     for (const declaration of declarations) {
-      if (!typescript.isMethodSignature(declaration) ||
-          !typescript.isIdentifier(declaration.name) ||
-          !typescript.isInterfaceDeclaration(declaration.parent)) continue;
-
-      const interfaceName = declaration.parent.name.text;
-      const memberName = declaration.name.text;
-      if (`${interfaceName}_${memberName}` === binding) return { interfaceName, memberName };
+      const target = getTarget(declaration, kind);
+      if (target && [target.interfaceName, target.enumName, target.memberName].filter(Boolean).join('_') === binding) {
+        return target;
+      }
     }
   }
 
@@ -53,13 +154,14 @@ function init({ typescript }) {
       /** @type {import('typescript').LanguageService['getQuickInfoAtPosition']} */
       function getQuickInfoAtPosition(fileName, position) {
         const original = service.getQuickInfoAtPosition(fileName, position);
-        const documentation = original?.documentation;
-        if (!documentation) return original;
+        if (!original) return original;
+        const documentation = original.documentation ?? [];
 
         try {
-          const index = documentation.findIndex((part) => METHOD_MARKER.test(part.text));
-          const marker = documentation[index]?.text.match(METHOD_MARKER);
-          if (!marker) return original;
+          const index = documentation.findIndex((part) => XPIDL_MARKER.test(part.text));
+          const marker = documentation[index]?.text.match(XPIDL_MARKER);
+          if (!marker && (original.kind !== typescript.ScriptElementKind.typeElement ||
+              documentation.some((part) => IDL_MARKER.test(part.text)))) return original;
 
           const program = service.getProgram();
           const sourceFile = program?.getSourceFile(fileName);
@@ -73,14 +175,18 @@ function init({ typescript }) {
             if (position < node.pos || position > node.end) return;
             if ((typescript.isIdentifier(node) || typescript.isStringLiteralLike(node)) &&
                 position >= node.getStart(sourceFile)) return node;
-            return typescript.forEachChild(node, nameAtPosition);
+            for (const child of node.getChildren(sourceFile)) {
+              const name = nameAtPosition(child);
+              if (name) return name;
+            }
           }
 
           const name = nameAtPosition(sourceFile);
           if (!name) return original;
 
-          const method = resolveMethod(program.getTypeChecker(), name, marker[1]);
-          if (!method) return original;
+          const checker = program.getTypeChecker();
+          const target = marker ? resolveBinding(checker, name, marker[1], marker[2]) : resolveEnumAlias(checker, name);
+          if (!target) return original;
 
           const firefoxPath = typeof info.config?.firefoxPath === 'string' && info.config.firefoxPath
             ? info.config.firefoxPath
@@ -91,14 +197,18 @@ function init({ typescript }) {
               : `${info.project.getCurrentDirectory()}/${firefoxPath}`,
           );
           if (!lookup || lookup.root !== root) lookup = createIdlLookup(typescript.sys, root);
-          const comment = lookup.getMethodComment(method.interfaceName, method.memberName);
+          const comment = lookup.getComment(target);
           if (!comment) return original;
 
           const updated = documentation.slice();
-          updated[index] = {
-            ...updated[index],
-            text: updated[index].text.replace(METHOD_MARKER, () => comment),
-          };
+          if (marker) {
+            updated[index] = {
+              ...updated[index],
+              text: updated[index].text.replace(XPIDL_MARKER, () => comment),
+            };
+          } else {
+            updated.push({ text: documentation.length ? `\n\n${comment}` : comment, kind: 'text' });
+          }
           return { ...original, documentation: updated };
         } catch {
           return original;
