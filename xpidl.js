@@ -1,8 +1,16 @@
-// Treat native C++ blocks, comments and quoted strings as single tokens in both passes.
-const OPAQUE = String.raw`%\{[\s\S]*?%\}|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|"(?:\\[\s\S]|[^"\\])*"`;
-const INTERFACE = new RegExp(`${OPAQUE}|\\binterface\\s+(\\w+)\\s*(?::\\s*\\w+\\s*)?\\{`, 'g');
-const MEMBER_TOKEN = new RegExp(`${OPAQUE}|\\w+|[{}()[\\];]`, 'g');
-const NON_METHODS = new Set(['attribute', 'readonly', 'const', 'cenum']);
+/** @typedef {{ interfaceName: string, enumName?: string, memberName?: string }} IdlTarget */
+/** @typedef {{ comment: string, variants: Map<string, string> }} IdlEnum */
+/** @typedef {{ comment: string, members: Map<string, string>, enums: Map<string, IdlEnum> }} IdlInterface */
+
+// Treat native C++ blocks, directives, comments and quoted strings as single tokens.
+const BLOCK_COMMENT = String.raw`\/\*(?:[^*]|\*(?!\/))*\*\/`;
+const LINE_COMMENT = String.raw`\/\/[^\r\n]*`;
+const OPAQUE = String.raw`%\{[\s\S]*?%\}|#[^\r\n]*|${BLOCK_COMMENT}|${LINE_COMMENT}|"(?:\\[\s\S]|[^"\\])*"`;
+const GAP = String.raw`(?:\s|${BLOCK_COMMENT}|${LINE_COMMENT})`;
+const HEADER_TOKEN = new RegExp(
+  String.raw`${OPAQUE}|\binterface${GAP}+(\w+)${GAP}*(?::${GAP}*\w+${GAP}*)?\{|[{};]`, 'g',
+);
+const MEMBER_TOKEN = new RegExp(`${OPAQUE}|\\w+|[{}()[\\];,=]`, 'g');
 const EXCLUDED_DIRECTORIES = ['**/.git', '**/.hg', '**/node_modules', '**/obj*'];
 // Most XPCOM interfaces have a matching filename in one of these source trees.
 const PREFERRED_GLOBS = [
@@ -19,17 +27,61 @@ function cleanComment(comment) {
     .replace(/(^|\r?\n)[ \t]{4,}(?=(?:[-+*]|\d+[.)])[ \t])/g, '$1');
 }
 
-/** @param {string} source @param {number} start */
-function readMethods(source, start) {
+/** @param {string} source */
+function* interfaceHeaders(source) {
+  let depth = 0;
+  let comment = '';
+  for (const match of source.matchAll(HEADER_TOKEN)) {
+    const [token, name] = match;
+    if (name || token === '{') {
+      if (name && depth === 0) {
+        yield { name, comment, start: match.index + token.length };
+        comment = '';
+      }
+      depth++;
+    } else if (token === '}') {
+      depth--;
+    } else if (depth === 0) {
+      if (token.startsWith('/**')) comment = token;
+      else if (token === ';' || token.startsWith('%{') || token.startsWith('#')) comment = '';
+    }
+  }
+}
+
+/** @param {IterableIterator<RegExpMatchArray>} tokens */
+function readVariants(tokens) {
   /** @type {Map<string, string>} */
-  const methods = new Map();
+  const variants = new Map();
+  let comment = '';
+  let hasName = false;
+  for (const [token] of tokens) {
+    if (token === '}') break;
+    if (token === ',') {
+      hasName = false;
+      comment = '';
+    } else if (!hasName && token.startsWith('/**')) {
+      comment = token;
+    } else if (!hasName && /^\w/.test(token)) {
+      hasName = true;
+      if (comment) variants.set(token, cleanComment(comment));
+    }
+  }
+  return variants;
+}
+
+/** @param {string} source @param {number} start */
+function readMembers(source, start) {
+  /** @type {Map<string, string>} */
+  const members = new Map();
+  /** @type {Map<string, IdlEnum>} */
+  const enums = new Map();
   /** @type {string[]} */
   let declaration = [];
   let comment = '';
   let brackets = 0;
-  let braces = 0;
+  const tokens = source.slice(start).matchAll(MEMBER_TOKEN);
 
-  for (const [token] of source.slice(start).matchAll(MEMBER_TOKEN)) {
+  for (const [token] of tokens) {
     if (token === '[') brackets++;
     if (token === ']') {
       brackets--;
@@ -37,18 +89,20 @@ function readMethods(source, start) {
     }
     if (brackets) continue;
 
-    if (token === '{') braces++;
-    if (token === '}') {
-      if (braces === 0) break;
-      braces--;
+    if (token === '}') break;
+    if (token === '{' && declaration[0] === 'cenum' && declaration[1]) {
+      enums.set(declaration[1], { comment: cleanComment(comment), variants: readVariants(tokens) });
       continue;
     }
-    if (braces) continue;
 
     if (token === ';') {
-      const method = declaration[declaration.indexOf('(') - 1];
-      if (comment && method && !NON_METHODS.has(declaration[0])) {
-        methods.set(method, cleanComment(comment));
+      if (comment) {
+        const [first] = declaration;
+        let name;
+        if (first === 'attribute' || first === 'readonly') name = declaration.at(-1);
+        else if (first === 'const') name = declaration[declaration.indexOf('=') - 1];
+        else if (first !== 'cenum') name = declaration[declaration.indexOf('(') - 1];
+        if (name) members.set(name, cleanComment(comment));
       }
       declaration = [];
       comment = '';
@@ -61,7 +115,16 @@ function readMethods(source, start) {
     }
   }
 
-  return methods;
+  return { members, enums };
+}
+
+/** @param {IdlInterface} iface @param {IdlTarget} target */
+function getInterfaceComment(iface, { enumName, memberName }) {
+  if (enumName) {
+    const enumeration = iface.enums.get(enumName);
+    return memberName ? enumeration?.variants.get(memberName) : enumeration?.comment;
+  }
+  return memberName ? iface.members.get(memberName) : iface.comment;
 }
 
 /** @param {Pick<import('typescript').System, 'directoryExists' | 'readDirectory' | 'readFile'>} sys @param {string} root */
@@ -70,7 +133,7 @@ function createIdlLookup(sys, root) {
   let filesByName;
   /** @type {Map<string, string> | undefined} */
   let interfaceFiles;
-  /** @type {Map<string, Map<string, Map<string, string>>>} */
+  /** @type {Map<string, Map<string, IdlInterface>>} */
   const parsedFiles = new Map();
 
   /** @param {string} file */
@@ -80,9 +143,10 @@ function createIdlLookup(sys, root) {
 
     const source = sys.readFile(file);
     if (source === undefined) return;
+    /** @type {Map<string, IdlInterface>} */
     const interfaces = new Map();
-    for (const match of source.matchAll(INTERFACE)) {
-      if (match[1]) interfaces.set(match[1], readMethods(source, match.index + match[0].length));
+    for (const { name, comment, start } of interfaceHeaders(source)) {
+      interfaces.set(name, { comment: cleanComment(comment), ...readMembers(source, start) });
     }
     parsedFiles.set(file, interfaces);
     return interfaces;
@@ -90,8 +154,9 @@ function createIdlLookup(sys, root) {
 
   return {
     root,
-    /** @param {string} interfaceName @param {string} memberName */
-    getMethodComment(interfaceName, memberName) {
+    /** @param {IdlTarget} target */
+    getComment(target) {
+      const { interfaceName } = target;
       if (!filesByName) {
         if (!sys.directoryExists(root)) return;
         /** @type {Map<string, string[]>} */
@@ -105,8 +170,8 @@ function createIdlLookup(sys, root) {
         filesByName = names;
       }
       for (const file of filesByName.get(interfaceName) ?? []) {
-        const methods = getParsedFile(file)?.get(interfaceName);
-        if (methods) return methods.get(memberName);
+        const iface = getParsedFile(file)?.get(interfaceName);
+        if (iface) return getInterfaceComment(iface, target);
       }
 
       if (!interfaceFiles) {
@@ -114,8 +179,8 @@ function createIdlLookup(sys, root) {
         for (const file of sys.readDirectory(root, ['.idl'], EXCLUDED_DIRECTORIES, ['**/*.idl'])) {
           const source = sys.readFile(file);
           if (source === undefined) continue;
-          for (const [, name] of source.matchAll(INTERFACE)) {
-            if (name && !files.has(name)) files.set(name, file);
+          for (const { name } of interfaceHeaders(source)) {
+            if (!files.has(name)) files.set(name, file);
           }
         }
         interfaceFiles = files;
@@ -123,7 +188,8 @@ function createIdlLookup(sys, root) {
 
       const file = interfaceFiles.get(interfaceName);
       if (!file) return;
-      return getParsedFile(file)?.get(interfaceName)?.get(memberName);
+      const iface = getParsedFile(file)?.get(interfaceName);
+      if (iface) return getInterfaceComment(iface, target);
     },
   };
 }

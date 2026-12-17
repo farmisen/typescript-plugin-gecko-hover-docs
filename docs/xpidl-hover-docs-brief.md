@@ -36,14 +36,18 @@ returns a proxy of `info.languageService` that overrides
 2. If its `documentation` text holds `binding_to(idl, <kind>, XPIDL_...)`, find
    the interface and member. Taking them from the declaration's symbol and its
    parent is safer than splitting the marker on `_`: constants and enums have
-   underscores in their names (`XPIDL_nsIWebNavigation_LOAD_FLAGS_NONE`).
+   underscores in their names (`XPIDL_nsIWebNavigation_LOAD_FLAGS_NONE`). A
+   generated enum type alias such as `nsIEventTarget.DispatchFlags` gets its
+   binding marker from the underlying enum declaration.
 3. Find the `.idl` that declares `interface <name>` under the Firefox checkout.
    On the first eligible hover, index filenames in common Gecko component
    directories and check a matching file for the interface declaration.
    If that search misses, build and cache the full declaration index.
-4. Pull the member's `/** ... */` comment. Watch for attribute lists between
-   the comment and the declaration (`[implicit_jscontext]`, `[infallible]`,
-   `[must_use]`), and for multi-line signatures.
+4. Pull the declaration's `/** ... */` comment. This includes interfaces,
+   methods, attributes, constants, and documented XPIDL enums and variants.
+   Watch for attribute lists between the comment and the declaration
+   (`[implicit_jscontext]`, `[infallible]`, `[must_use]`) and for multiline
+   declarations.
 5. Return the quick info with the marker swapped for the cleaned-up comment.
    Optionally add a link to the line on Searchfox
    (`https://searchfox.org/firefox-main/source/<path>#<line>`).
@@ -136,7 +140,17 @@ and omits `--serverMode partialSemantic`. Look for this entry in the same log:
 
 The hover shows the existing method signature and the IDL comment describing
 the arrays accepted by `entries`, including the `locale` and `override`
-entry forms. If the log says `Failed to load module`, verify that `location`
+entry forms. Also check these hovers in `render-addon-proto`:
+
+- In `extension/shared/browser.mjs`, hover `version` in `Services.appinfo.version`.
+  The comment describes the XUL application's version.
+- In `extension/api/parent/ext-render-settings.js`, hover `ALLOW_SCRIPT` in
+  `Ci.nsIAboutModule.ALLOW_SCRIPT`. The comment describes when scripting is
+  enabled for an `about:` URI.
+- In `extension/shared/browser.mjs`, hover `createBrowser`. The add-on's existing
+  JSDoc starts with “A browser for a site.”
+
+If the log says `Failed to load module`, verify that `location`
 points to the directory containing `node_modules`. The skip message for the
 add-on's existing unnamed `transform` plugin entry is expected. The default
 for `typescript.tsserver.log` is `off`. Restore your previous log setting and
@@ -154,6 +168,8 @@ restart the language server again after the smoke test.
 
 - Hovering `registerChrome` in `ext-render-panel.js` shows the `.idl`'s comment
   about entries in Zed.
-- An attribute (`Services.appinfo.version`) and a constant also work.
+- Documented interfaces, attributes, constants, enums, and enum members show
+  their IDL comments. Declarations without IDL comments keep their original
+  hover.
 - `npm run check` and `npm run lint` report the same as before.
 - A non-XPCOM hover (any of this repo's own functions) is unchanged.
