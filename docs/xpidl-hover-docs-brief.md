@@ -38,8 +38,9 @@ returns a proxy of `info.languageService` that overrides
    parent is safer than splitting the marker on `_`: constants and enums have
    underscores in their names (`XPIDL_nsIWebNavigation_LOAD_FLAGS_NONE`).
 3. Find the `.idl` that declares `interface <name>` under the Firefox checkout.
-   Build a name-to-file index once, lazily, on the first hit. There are a few
-   thousand `.idl` files.
+   On the first eligible hover, index filenames in common Gecko component
+   directories and check a matching file for the interface declaration.
+   If that search misses, build and cache the full declaration index.
 4. Pull the member's `/** ... */` comment. Watch for attribute lists between
    the comment and the declaration (`[implicit_jscontext]`, `[infallible]`,
    `[must_use]`), and for multi-line signatures.
@@ -48,8 +49,9 @@ returns a proxy of `info.languageService` that overrides
    (`https://searchfox.org/firefox-main/source/<path>#<line>`).
 
 `init` hands over the editor's own `typescript`, so the plugin needs no
-dependency of its own. The plugin config (`info.config`) can carry the checkout's
-path, `.firefox` by default, resolved against the tsconfig's folder.
+runtime dependency of its own. The optional `firefoxPath` plugin setting
+accepts an absolute path or a path relative to the tsconfig's folder and
+defaults to `.firefox`.
 
 Keep it fast: no network on hover, and cache parsed files. Read docs from the
 local checkout, since it matches the code being checked. searchfox-cli is a
@@ -121,7 +123,7 @@ run `editor: restart language server` from Zed's command palette, and hover
 log that recorded the hover:
 
 ```sh
-rg -n '"command":"quickinfo".*XPIDL_amIAddonManagerStartup_registerChrome' \
+rg -n '"command":"quickinfo".*amIAddonManagerStartup\.registerChrome' \
   "$TMPDIR"/tsserver-log-*/tsserver.log
 ```
 
@@ -132,8 +134,9 @@ and omits `--serverMode partialSemantic`. Look for this entry in the same log:
 [typescript-plugin-gecko-idl-docs] Activated with TypeScript 6.0.3
 ```
 
-The activation-only plugin passes through the existing hover, including the
-XPIDL marker. If the log says `Failed to load module`, verify that `location`
+The hover shows the existing method signature and the IDL comment describing
+the arrays accepted by `entries`, including the `locale` and `override`
+entry forms. If the log says `Failed to load module`, verify that `location`
 points to the directory containing `node_modules`. The skip message for the
 add-on's existing unnamed `transform` plugin entry is expected. The default
 for `typescript.tsserver.log` is `off`. Restore your previous log setting and
