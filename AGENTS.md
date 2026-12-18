@@ -61,8 +61,9 @@ brief's "Done when" list is the acceptance checklist.
   (`XPIDL_nsIWebNavigation_LOAD_FLAGS_NONE`).
 - In the `.idl`, attribute lists (`[implicit_jscontext]`, `[infallible]`, `[must_use]`)
   can sit between the `/** */` comment and the declaration, and signatures can span lines.
-- The checkout path comes from `info.config`, `.firefox` by default, resolved against the
-  tsconfig's folder.
+- Resolve a relative `firefoxPath` from `info.config` against the project folder.
+  With the setting unset, check for `.firefox` in that folder first. Then look
+  for a Firefox source root in the project's real directory or a parent.
 - Load it as a vtsls global plugin first (`lsp.vtsls.settings.vtsls.tsserver.globalPlugins`
   in Zed). That needs no change to `render-addon-proto`. Ask before editing Zed's user
   settings or anything in `render-addon-proto`. To confirm it loaded, set
