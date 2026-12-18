@@ -4,6 +4,10 @@
   "private": true,
   "type": "commonjs",
   "main": "index.js",
+  "files": [
+    "index.js",
+    "xpidl.js"
+  ],
   "scripts": {
     "typecheck": "tsc --noEmit"
   },
