@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: ./node_modules/.bin/vitest run
+
+      - name: Verify the npm tarball installs and loads
+        shell: bash
+        run: |
+          package_dir=$(mktemp -d)
+          trap 'rm -rf -- "$package_dir"' EXIT
+          tarball=$(npm pack --ignore-scripts --pack-destination "$package_dir")
+          cd "$package_dir" || exit
+          npm install --offline --ignore-scripts --no-save --no-package-lock "./$tarball"
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const init = require('typescript-plugin-gecko-idl-docs');
+          assert.equal(typeof init, 'function', 'The installed plugin must export an initializer');
+          NODE
