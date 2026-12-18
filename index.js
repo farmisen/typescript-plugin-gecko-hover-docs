@@ -3,6 +3,23 @@ const { createIdlLookup } = require('./xpidl');
 const IDL_MARKER = /<!--\s*binding_to\(idl,/;
 const XPIDL_MARKER = /<!--\s*binding_to\(idl,\s*(interface_name|method|attribute|const|class),\s*XPIDL_(\w+)\)\s*-->/;
 
+/**
+ * @param {Pick<import('typescript').System, 'resolvePath' | 'realpath' | 'directoryExists' | 'fileExists'>} sys
+ * @param {string} projectDirectory
+ */
+function findFirefoxRoot(sys, projectDirectory) {
+  const absolutePath = sys.resolvePath(projectDirectory);
+  let directory = sys.realpath?.(absolutePath) ?? absolutePath;
+  while (true) {
+    if (sys.fileExists(`${directory}/moz.configure`) && sys.directoryExists(`${directory}/xpcom/idl-parser`)) {
+      return directory;
+    }
+    const parent = sys.resolvePath(`${directory}/..`);
+    if (parent === directory) return null;
+    directory = parent;
+  }
+}
+
 /** @type {import('typescript').server.PluginModuleFactory} */
 function init({ typescript }) {
   /** @type {WeakMap<import('typescript').SourceFile, Map<string, { interfaceName: string, enumName: string }>>} */
@@ -148,8 +165,34 @@ function init({ typescript }) {
         `[typescript-plugin-gecko-idl-docs] Activated with TypeScript ${typescript.version}`,
       );
       const service = info.languageService;
+      const { sys } = typescript;
       /** @type {ReturnType<typeof createIdlLookup> | undefined} */
       let lookup;
+      /** @type {{ projectDirectory: string, linkedCheckout: string, sourceRoot?: string | null } | undefined} */
+      let defaultCheckout;
+
+      function getFirefoxRoot() {
+        const projectDirectory = info.project.getCurrentDirectory();
+        const firefoxPath = info.config?.firefoxPath;
+        if (typeof firefoxPath === 'string' && firefoxPath) {
+          return sys.resolvePath(
+            /^(?:[a-z]:)?[\\/]/i.test(firefoxPath) ? firefoxPath : `${projectDirectory}/${firefoxPath}`,
+          );
+        }
+
+        if (defaultCheckout?.projectDirectory !== projectDirectory) {
+          defaultCheckout = {
+            projectDirectory,
+            linkedCheckout: sys.resolvePath(`${projectDirectory}/.firefox`),
+          };
+        }
+        if (sys.directoryExists(defaultCheckout.linkedCheckout)) return defaultCheckout.linkedCheckout;
+
+        if (defaultCheckout.sourceRoot === undefined) {
+          defaultCheckout.sourceRoot = findFirefoxRoot(sys, projectDirectory);
+        }
+        return defaultCheckout.sourceRoot;
+      }
 
       /** @type {import('typescript').LanguageService['getQuickInfoAtPosition']} */
       function getQuickInfoAtPosition(fileName, position) {
@@ -188,15 +231,12 @@ function init({ typescript }) {
           const target = marker ? resolveBinding(checker, name, marker[1], marker[2]) : resolveEnumAlias(checker, name);
           if (!target) return original;
 
-          const firefoxPath = typeof info.config?.firefoxPath === 'string' && info.config.firefoxPath
-            ? info.config.firefoxPath
-            : '.firefox';
-          const root = typescript.sys.resolvePath(
-            /^(?:[a-z]:)?[\\/]/i.test(firefoxPath)
-              ? firefoxPath
-              : `${info.project.getCurrentDirectory()}/${firefoxPath}`,
-          );
-          if (!lookup || lookup.root !== root) lookup = createIdlLookup(typescript.sys, root);
+          const root = getFirefoxRoot();
+          if (!root) {
+            lookup = undefined;
+            return original;
+          }
+          if (!lookup || lookup.root !== root) lookup = createIdlLookup(sys, root);
           const comment = lookup.getComment(target);
           if (!comment) return original;
 

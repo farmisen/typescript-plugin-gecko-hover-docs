@@ -54,8 +54,10 @@ returns a proxy of `info.languageService` that overrides
 
 `init` hands over the editor's own `typescript`, so the plugin needs no
 runtime dependency of its own. The optional `firefoxPath` plugin setting
-accepts an absolute path or a path relative to the tsconfig's folder and
-defaults to `.firefox`.
+accepts an absolute path or a path relative to the project folder. With the
+setting unset, the plugin checks for `.firefox` on each XPIDL hover so it can
+pick up a link added during an editor session. It falls back to looking for a
+Firefox source root in the project's real directory or a parent.
 
 Keep it fast: no network on hover, and cache parsed files. Read docs from the
 local checkout, since it matches the code being checked. searchfox-cli is a
@@ -147,6 +149,11 @@ Check these four hovers in `render-addon-proto`:
 | `extension/api/parent/ext-render-settings.js` | `ALLOW_SCRIPT` in `Ci.nsIAboutModule.ALLOW_SCRIPT` | The `ALLOW_SCRIPT: 2` signature and an explanation of when scripting is enabled for an `about:` URI. |
 | `extension/shared/browser.mjs` | `createBrowser` | The add-on's existing signature and JSDoc beginning with “A browser for a site.” |
 
+In a Firefox source workspace with its TypeScript SDK selected, open
+`toolkit/mozapps/extensions/AddonManager.sys.mjs` and hover `version` in
+`Services.appinfo.version`. With `firefoxPath` unset, the hover should show
+`nsIXULAppInfo.version: string` and “The version of the XUL application.”
+
 If the log says `Failed to load module`, verify that `location`
 points to the directory containing `node_modules`. The skip message for the
 add-on's existing unnamed `transform` plugin entry is expected. The default
@@ -207,6 +214,8 @@ both add-on commands produced identical output and exited with status `0`.
 
 - Hovering `registerChrome` in `ext-render-panel.js` shows the `.idl`'s comment
   about entries in Zed.
+- Hovering `Services.appinfo.version` in Firefox's `AddonManager.sys.mjs`
+  shows the XPIDL comment with `firefoxPath` unset.
 - Documented interfaces, attributes, constants, enums, and enum members show
   their IDL comments. Declarations without IDL comments keep their original
   hover.

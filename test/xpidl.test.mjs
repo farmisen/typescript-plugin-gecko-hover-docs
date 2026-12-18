@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import ts from 'typescript';
@@ -158,14 +158,25 @@ function local() {}
 local();
 `;
 
-function fixture(t) {
-  const root = mkdtempSync(path.join(tmpdir(), 'xpidl-4-fixture-'));
-  t.onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-  const checkout = path.join(root, '.firefox');
+function writeIdl(checkout, contents = idl) {
   const folder = path.join(checkout, 'xpcom');
   mkdirSync(folder, { recursive: true });
   const idlPath = path.join(folder, 'Base_Name.idl');
-  writeFileSync(idlPath, idl);
+  writeFileSync(idlPath, contents);
+  return idlPath;
+}
+
+function writeFirefoxCheckout(root, description = 'Firefox checkout description.') {
+  mkdirSync(path.join(root, 'xpcom', 'idl-parser'), { recursive: true });
+  writeFileSync(path.join(root, 'moz.configure'), '');
+  writeIdl(root, idl.replace('Attribute description.', description));
+}
+
+function fixture(t) {
+  const root = mkdtempSync(path.join(tmpdir(), 'xpidl-fixture-'));
+  t.onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const checkout = path.join(root, '.firefox');
+  const idlPath = writeIdl(checkout);
   const projectDirectory = ts.server.toNormalizedPath(root);
   const file = ts.server.toNormalizedPath(path.join(root, 'probe.js'));
   const types = ts.server.toNormalizedPath(path.join(root, 'lib.gecko.xpcom.d.ts'));
@@ -186,11 +197,11 @@ function fixture(t) {
   });
   t.onTestFinished(() => service.dispose());
 
-  function plugin(config = {}, sys = ts.sys) {
+  function plugin(config = {}, sys = ts.sys, directory = projectDirectory) {
     return init({ typescript: { ...ts, sys } }).create({
       languageService: service,
       config,
-      project: { getCurrentDirectory: () => projectDirectory, projectService: { logger: { info() {} } } },
+      project: { getCurrentDirectory: () => ts.server.toNormalizedPath(directory), projectService: { logger: { info() {} } } },
     });
   }
 
@@ -202,7 +213,7 @@ function fixture(t) {
     return ls.getQuickInfoAtPosition(caseFile, start + offset + 1);
   }
 
-  return { checkout, idlPath, types, service, hover, plugin };
+  return { root, checkout, idlPath, types, service, hover, plugin };
 }
 
 test('XPIDL hover resolves inherited members, declared and callable interfaces, and enums', (t) => {
@@ -271,6 +282,104 @@ test('falls back for missing comments, WebIDL, JavaScript, missing paths and loo
   for (const candidate of [missing, broken]) {
     assert.deepEqual(hover(candidate, 'derived.app_version;', 'app_version'), original);
   }
+});
+
+test('discovers the nearest Firefox checkout lazily from a nested project', (t) => {
+  const { root, service, plugin, hover } = fixture(t);
+  const firefox = path.join(root, 'firefox');
+  const directory = path.join(firefox, 'toolkit', 'mozapps');
+  writeFirefoxCheckout(root, 'Enclosing checkout description.');
+  writeFirefoxCheckout(firefox);
+  mkdirSync(directory, { recursive: true });
+  // An ancestor with just one Firefox marker should not stop the search.
+  writeFileSync(path.join(firefox, 'toolkit', 'moz.configure'), '');
+
+  let fileProbes = 0;
+  let directoryProbes = 0;
+  const wrapped = plugin({}, {
+    ...ts.sys,
+    fileExists(file) { fileProbes++; return ts.sys.fileExists(file); },
+    directoryExists(dir) { directoryProbes++; return ts.sys.directoryExists(dir); },
+  }, directory);
+  assert.deepEqual(hover(wrapped, 'local();', 'local'), hover(service, 'local();', 'local'));
+  assert.deepEqual([fileProbes, directoryProbes], [0, 0]);
+
+  const snippet = 'derived.app_version;';
+  const original = hover(service, snippet, 'app_version');
+  const updated = hover(wrapped, snippet, 'app_version');
+  assert.equal(ts.displayPartsToString(updated.documentation), 'Firefox checkout description.');
+  assert.deepEqual({ ...updated, documentation: original.documentation }, original);
+  assert.ok(fileProbes > 0);
+  const firstFileProbes = fileProbes;
+  const firstDirectoryProbes = directoryProbes;
+  assert.deepEqual(hover(wrapped, snippet, 'app_version'), updated);
+  assert.equal(fileProbes, firstFileProbes);
+  assert.equal(directoryProbes, firstDirectoryProbes + 1);
+});
+
+test('a .firefox link added during the session overrides a detected ancestor', (t) => {
+  const { root, checkout, plugin, hover } = fixture(t);
+  const firefox = path.join(root, 'firefox');
+  const directory = path.join(firefox, 'toolkit');
+  writeFirefoxCheckout(firefox);
+  mkdirSync(directory);
+  const wrapped = plugin({}, ts.sys, directory);
+  const snippet = 'derived.app_version;';
+  const symbol = 'app_version';
+  assert.equal(ts.displayPartsToString(hover(wrapped, snippet, symbol).documentation), 'Firefox checkout description.');
+
+  const link = path.join(directory, '.firefox');
+  symlinkSync(checkout, link, 'junction');
+  assert.equal(ts.displayPartsToString(hover(wrapped, snippet, symbol).documentation), 'Attribute description.');
+
+  rmSync(link);
+  assert.equal(ts.displayPartsToString(hover(wrapped, snippet, symbol).documentation), 'Firefox checkout description.');
+});
+
+test('discovers the Firefox checkout from a symlinked project directory', (t) => {
+  const { root, plugin, hover } = fixture(t);
+  const firefox = path.join(root, 'firefox');
+  const directory = path.join(firefox, 'toolkit');
+  const alias = path.join(root, 'toolkit-link');
+  writeFirefoxCheckout(firefox);
+  mkdirSync(directory);
+  symlinkSync(directory, alias, 'junction');
+
+  const wrapped = plugin({}, ts.sys, alias);
+  const updated = hover(wrapped, 'derived.app_version;', 'app_version');
+  assert.equal(ts.displayPartsToString(updated.documentation), 'Firefox checkout description.');
+});
+
+test('prefers an explicit path over .firefox and a project .firefox over source detection', (t) => {
+  const { root, service, plugin, hover } = fixture(t);
+  writeFirefoxCheckout(root);
+  const configuredCheckout = path.join(root, 'chosen-checkout');
+  writeIdl(configuredCheckout, idl.replace('Attribute description.', 'Configured checkout description.'));
+
+  const config = { firefoxPath: '' };
+  const wrapped = plugin(config);
+  const snippet = 'derived.app_version;';
+  const symbol = 'app_version';
+  assert.equal(ts.displayPartsToString(hover(wrapped, snippet, symbol).documentation), 'Attribute description.');
+  for (const configuredPath of ['chosen-checkout', configuredCheckout]) {
+    config.firefoxPath = configuredPath;
+    assert.equal(ts.displayPartsToString(hover(wrapped, snippet, symbol).documentation), 'Configured checkout description.');
+  }
+  config.firefoxPath = 'missing';
+  assert.deepEqual(hover(wrapped, snippet, symbol), hover(service, snippet, symbol));
+});
+
+test('keeps the original hover when no checkout is available and picks up a later .firefox', (t) => {
+  const { root, service, plugin, hover } = fixture(t);
+  const directory = path.join(root, 'project');
+  mkdirSync(directory);
+  const wrapped = plugin({}, ts.sys, directory);
+  const snippet = 'derived.app_version;';
+  const symbol = 'app_version';
+  assert.deepEqual(hover(wrapped, snippet, symbol), hover(service, snippet, symbol));
+
+  writeIdl(path.join(directory, '.firefox'));
+  assert.equal(ts.displayPartsToString(hover(wrapped, snippet, symbol).documentation), 'Attribute description.');
 });
 
 test('indexes preferred filenames once and parses each file once, preserving fallback', (t) => {
