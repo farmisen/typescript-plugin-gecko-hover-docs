@@ -36,11 +36,4 @@ jobs:
         run: |
           package_dir=$(mktemp -d)
           trap 'rm -rf -- "$package_dir"' EXIT
-          tarball=$(npm pack --ignore-scripts --pack-destination "$package_dir")
-          cd "$package_dir" || exit
-          npm install --offline --ignore-scripts --no-save --no-package-lock "./$tarball"
-          node <<'NODE'
-          const assert = require('node:assert/strict');
-          const init = require('typescript-plugin-gecko-idl-docs');
-          assert.equal(typeof init, 'function', 'The installed plugin must export an initializer');
-          NODE
+          bash tools/pack-and-check.sh "$package_dir"
