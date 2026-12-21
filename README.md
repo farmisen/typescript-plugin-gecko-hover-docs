@@ -25,7 +25,8 @@ printf '%s\n' "$plugin_dir"
 ## Configure Zed
 
 Use Zed's `vtsls` language server with the TypeScript SDK from your Firefox
-checkout. The pilot was verified with Firefox's TypeScript 6.0.3 SDK.
+checkout. If you need a checkout, follow Mozilla's [source setup guide](https://source.firefox.dev/docs/contributing/contribution_quickref.html#bootstrap-a-copy-of-the-firefox-source-code).
+The pilot was verified with Firefox's TypeScript 6.0.3 SDK.
 
 If `node_modules/typescript/lib/tsserver.js` is missing, run this command
 from the root of the Firefox checkout.
@@ -34,12 +35,21 @@ from the root of the Firefox checkout.
 ./mach npm ci
 ```
 
-- `render-addon-proto` already selects the SDK at `.firefox/node_modules/typescript/lib`.
-  Follow the [add-on setup instructions](https://github.com/Mozilla-Ocho/render-addon-proto#setup)
-  to create the `.firefox` link to your checkout.
-- Open the Firefox checkout root as a Zed workspace. Set `lsp.vtsls.settings.typescript.tsdk` to
-  `node_modules/typescript/lib` and `lsp.vtsls.settings.vtsls.autoUseWorkspaceTsdk`
-  to `true` in Zed's project settings.
+Open the Firefox checkout root as a Zed workspace and merge these entries into
+its project settings.
+
+```json
+{
+  "lsp": {
+    "vtsls": {
+      "settings": {
+        "typescript": { "tsdk": "node_modules/typescript/lib" },
+        "vtsls": { "autoUseWorkspaceTsdk": true }
+      }
+    }
+  }
+}
+```
 
 In Zed's user settings, add this entry to `vtsls.tsserver.globalPlugins`.
 For `location`, use the absolute directory printed above. It should contain
@@ -69,13 +79,30 @@ For `location`, use the absolute directory printed above. It should contain
 
 ## Verify the hover
 
-Open one of these files in Zed and run `editor: restart language server` from
-the command palette. Hover the indicated symbol.
+Open one of these Firefox files in Zed. Run `editor: restart language server`
+from the command palette, then hover the indicated symbol.
 
-| Workspace | File | Symbol | Expected documentation |
-| --- | --- | --- | --- |
-| Firefox | `toolkit/mozapps/extensions/AddonManager.sys.mjs` | `version` in `Services.appinfo.version` | “The version of the XUL application.” |
-| `render-addon-proto` | `extension/api/parent/ext-render-panel.js` | `registerChrome` in `startup.registerChrome` | The IDL docs for `entries`, including the locale and override forms. |
+| File | Symbol | Expected documentation |
+| --- | --- | --- |
+| `toolkit/mozapps/extensions/AddonManager.sys.mjs` | `version` in `Services.appinfo.version` | “The version of the XUL application.” |
+| `toolkit/components/extensions/Extension.sys.mjs` | `registerChrome` in `lazy.aomStartup.registerChrome` | The IDL docs for `entries`, including the locale and override forms. |
 
 See the [developer smoke test](https://github.com/farmisen/typescript-plugin-gecko-idl-docs/blob/main/docs/xpidl-hover-docs-brief.md#zed-smoke-test)
 for logging and troubleshooting steps.
+
+## Use with another Gecko project
+
+If the project already loads Gecko's generated TypeScript declarations, run
+this from the directory containing its `tsconfig.json` or `jsconfig.json`.
+Replace `/absolute/path/to/firefox` with the path to your checkout.
+
+```sh
+if [ -e .firefox ] || [ -L .firefox ]; then
+  printf '%s\n' 'Check that the existing .firefox points to your Firefox checkout.'
+else
+  ln -s "/absolute/path/to/firefox" .firefox
+fi
+```
+
+Use the same Zed project settings with `tsdk` set to the absolute path to
+`node_modules/typescript/lib` in that Firefox checkout.
