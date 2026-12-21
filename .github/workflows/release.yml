@@ -1,0 +1,158 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version component to increment
+        type: choice
+        required: true
+        options: [patch, minor, major]
+        default: patch
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  validate:
+    name: Validate release ref
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require main
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo '::error::Dispatch the Release workflow from main.'
+            exit 1
+          fi
+
+  checks:
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    name: Prepare the release package
+    needs: checks
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
+      tarball: ${{ steps.pack.outputs.tarball }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Bump, pack, and check the version
+        id: pack
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          case "$BUMP" in
+            patch|minor|major) ;;
+            *) echo '::error::Choose patch, minor, or major.'; exit 1 ;;
+          esac
+          npm version "$BUMP" --no-git-tag-version --ignore-scripts
+          version=$(node -p 'require("./package.json").version')
+          if git show-ref --verify --quiet "refs/tags/v$version"; then
+            echo "::error::The tag v$version already exists."
+            exit 1
+          fi
+
+          release_dir="$RUNNER_TEMP/release"
+          mkdir -p "$release_dir"
+          tarball=$(bash tools/pack-and-check.sh "$release_dir")
+          cp package.json package-lock.json "$release_dir"
+          printf 'version=%s\ntarball=%s\n' "$version" "$tarball" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: release-package-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+
+  publish:
+    name: Publish the pilot release
+    needs: package
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.package.outputs.version }}
+      TAG: v${{ needs.package.outputs.version }}
+      TARBALL: ${{ needs.package.outputs.tarball }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Require the release deploy key
+        env:
+          RELEASE_DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
+        run: |
+          if [[ -z "$RELEASE_DEPLOY_KEY" ]]; then
+            echo '::error::Set RELEASE_DEPLOY_KEY in the release environment.'
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact-id }}
+          path: ${{ runner.temp }}/release/
+          merge-multiple: true
+
+      - name: Check refs and prepare the version commit
+        run: |
+          remote_main=$(git ls-remote --exit-code origin refs/heads/main)
+          if [[ "${remote_main%%[[:space:]]*}" != "$GITHUB_SHA" ]]; then
+            echo '::error::main moved after dispatch. Start a new release from the current main.'
+            exit 1
+          fi
+          remote_tag=$(git ls-remote origin "refs/tags/$TAG")
+          if [[ -n "$remote_tag" ]]; then
+            echo "::error::The tag $TAG already exists."
+            exit 1
+          fi
+
+          release_dir="$RUNNER_TEMP/release"
+          tar -xOf "$release_dir/$TARBALL" package/package.json | cmp - "$release_dir/package.json"
+          jq -e --arg version "$VERSION" '.version == $version' "$release_dir/package.json" > /dev/null
+          jq -e --arg version "$VERSION" '.version == $version and .packages[""].version == $version' \
+            "$release_dir/package-lock.json" > /dev/null
+          cp "$release_dir/package.json" "$release_dir/package-lock.json" .
+
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "Release $TAG" -m 'Record the version shipped in the verified pilot tarball.' \
+            -- package.json package-lock.json
+          git tag "$TAG"
+
+      - name: Create the draft and attach the tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" "$RUNNER_TEMP/release/$TARBALL" --draft \
+            --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+
+      - name: Push the version commit and tag together
+        run: git push --atomic origin HEAD:refs/heads/main "refs/tags/$TAG"
+
+      - name: Publish the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$TAG" --verify-tag --draft=false

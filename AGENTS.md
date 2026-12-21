@@ -8,8 +8,12 @@ Firefox's type generator emits the comments itself.
 ## Critical rules
 
 - **Never `git commit` or `git push` without explicit approval for this change.**
-- **Never commit to `main` after the initial commit.** Make a branch for each change and
-  open a PR against `main`. The work stops once the PR is open: never merge it.
+- **Never commit to `main` after the initial commit, except through the manual release
+  workflow below.** Make a branch for each change and open a PR against `main`. The work
+  stops once the PR is open: never merge it.
+- A maintainer's manual `Release` dispatch from `main` authorizes the workflow to push
+  its version-only commit and matching tag atomically. Only that workflow uses the
+  `RELEASE_DEPLOY_KEY` secret in the `release` environment restricted to `main`.
 - One branch per GitHub issue, named `<issue-number>-<short-slug>`.
 - **Never commit secrets or env files.** `.env*` stays untracked.
 - **Never edit the Firefox checkout** (`../firefox`, linked as `.firefox` in
@@ -39,6 +43,7 @@ in Zed: the file in `render-addon-proto`, the symbol to hover, and the expected 
 
 - `docs/xpidl-hover-docs-brief.md`: the spec. It covers how the plugin works, how to load
   it, what is out of scope, and the "Done when" checks. Read it before any change.
+- [Release guide](docs/releasing.md) for running the pilot release workflow.
 
 ## Tracker & status
 
