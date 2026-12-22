@@ -47,9 +47,12 @@ returns a proxy of `info.languageService` that overrides
    Watch for attribute lists between the comment and the declaration
    (`[implicit_jscontext]`, `[infallible]`, `[must_use]`) and for multiline
    declarations.
-5. Return the quick info with the marker swapped for the cleaned-up comment.
-   Optionally add a link to the line on Searchfox
-   (`https://searchfox.org/firefox-main/source/<path>#<line>`).
+5. Return the quick info with the marker swapped for the cleaned-up comment
+   when one exists. When the declaration is found, add a link to its file
+   on Searchfox using the path relative to the checkout. If an indexed revision
+   is configured and local Git confirms the file matches it, link to the
+   declaration line in that revision. Unverified files use a file-level link
+   to `firefox-main`, where the path may differ across revisions.
 
 `init` hands over the editor's own `typescript`, so the plugin needs no
 runtime dependency of its own. The optional `firefoxPath` plugin setting
@@ -62,6 +65,13 @@ Keep it fast: no network on hover, and cache parsed files. Read docs from the
 local checkout, since it matches the code being checked. searchfox-cli is a
 possible fallback for an interface the checkout doesn't have, but it isn't needed
 for a first version.
+
+The optional `searchfoxRevision` plugin setting, or
+`GECKO_IDL_DOCS_SEARCHFOX_REVISION` environment variable when the setting is
+absent, takes the full commit ID from a Searchfox permalink. Both default to
+unset. The file comparison uses local Git with on-demand remote fetching
+disabled. Results are cached with the parsed IDL and refreshed if its
+modification time changes.
 
 ## Loading it: the part to verify first
 
@@ -142,6 +152,11 @@ application.” If the log says `Failed to load module`, verify that `location`
 points to the directory containing `node_modules`. Restore your previous log
 setting and restart the language server after the smoke test.
 
+Hover `registerChrome` in `toolkit/components/extensions/Extension.sys.mjs`.
+Click **View XPIDL declaration on Searchfox** to open
+`toolkit/mozapps/extensions/amIAddonManagerStartup.idl`. The signature and the
+description of the registry entries should remain visible in the hover.
+
 ### End-to-end verification
 
 With a Firefox Git checkout and its TypeScript SDK installed, run these
@@ -155,11 +170,11 @@ node test/tsserver-smoke.mjs ../firefox
 ```
 
 The smoke test launches Firefox's tsserver with the plugin disabled and then
-enabled. It checks the XPIDL docs, hover signatures and ranges, WebIDL and
-ordinary JavaScript hovers, and TypeScript diagnostics. Additional cases use an
-in-memory buffer. The script uses a temporary plugin probe directory and checks
-that Firefox's revision, local changes, and non-ignored untracked files stay
-the same during the test.
+enabled. It checks the XPIDL docs and Searchfox links, hover signatures and
+ranges, WebIDL and ordinary JavaScript hovers, and TypeScript diagnostics.
+Additional cases use an in-memory buffer. The script uses a temporary plugin
+probe directory and checks that Firefox's revision, local changes, and
+non-ignored untracked files stay the same during the test.
 
 The timing is the `registerChrome` quick-info round trip after an ordinary
 JavaScript hover warms the TypeScript project. The first eligible request can
@@ -181,7 +196,8 @@ the same server and its caches.
 - Hovering `Services.appinfo.version` in Firefox's `AddonManager.sys.mjs`
   shows the XPIDL comment with `firefoxPath` unset.
 - Documented interfaces, attributes, constants, enums, and enum members show
-  their IDL comments. Declarations without IDL comments keep their original
-  hover.
+  their IDL comments. Resolved declarations show a Searchfox link even when
+  the declaration has no comment. With an indexed revision configured, a local
+  file matching that revision links directly to the declaration line.
 - TypeScript diagnostics report the same results with the plugin enabled and disabled.
 - A non-XPCOM hover, such as `providerName` in `AddonManager.sys.mjs`, is unchanged.

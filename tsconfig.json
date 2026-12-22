@@ -6,5 +6,5 @@
     "target": "es2022",
     "module": "node16"
   },
-  "files": ["index.js"]
+  "files": ["index.js", "node-runtime.d.ts"]
 }

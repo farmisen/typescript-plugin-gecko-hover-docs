@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import ts from 'typescript';
@@ -216,6 +217,10 @@ function fixture(t) {
   return { root, checkout, idlPath, types, service, hover, plugin };
 }
 
+function withSourceLink(comment, destination = 'source/xpcom/Base_Name.idl') {
+  return `${comment}\n\n[View XPIDL declaration on Searchfox](<https://searchfox.org/firefox-main/${destination}>)`;
+}
+
 test('XPIDL hover resolves inherited members, declared and callable interfaces, and enums', (t) => {
   const { service, plugin, hover, types } = fixture(t);
   const wrapped = plugin();
@@ -240,7 +245,7 @@ test('XPIDL hover resolves inherited members, declared and callable interfaces, 
     const original = hover(service, snippet, symbol, caseFile);
     const updated = hover(wrapped, snippet, symbol, caseFile);
     assert.match(ts.displayPartsToString(original?.documentation), /XPIDL_/u, snippet);
-    assert.equal(ts.displayPartsToString(updated?.documentation), expected, snippet);
+    assert.equal(ts.displayPartsToString(updated?.documentation), withSourceLink(expected), snippet);
     assert.deepEqual({ ...updated, documentation: original.documentation }, original, snippet);
   }
 });
@@ -255,7 +260,7 @@ test('uses the generated enum marker for public type aliases', (t) => {
     const original = hover(service, `@type {Base_Name.${name}`, name);
     const updated = hover(wrapped, `@type {Base_Name.${name}`, name);
     assert.doesNotMatch(ts.displayPartsToString(original.documentation), /XPIDL_/u);
-    assert.equal(ts.displayPartsToString(updated.documentation), expected);
+    assert.equal(ts.displayPartsToString(updated.documentation), withSourceLink(expected));
     assert.deepEqual({ ...updated, documentation: original.documentation }, original);
   }
   for (const name of ['Local_Phase', 'Web_Phase']) {
@@ -264,13 +269,68 @@ test('uses the generated enum marker for public type aliases', (t) => {
   }
 });
 
-test('falls back for missing comments, WebIDL, JavaScript, missing paths and lookup errors', (t) => {
-  const { service, plugin, hover } = fixture(t);
+test('links to undocumented declarations in the resolved source file', (t) => {
+  const { checkout, idlPath, service, plugin, hover } = fixture(t);
+  const folder = path.join(checkout, 'xpcom', 'with # space');
+  mkdirSync(folder);
+  renameSync(idlPath, path.join(folder, 'Base_Name.idl'));
   const wrapped = plugin();
   for (const [snippet, symbol] of [
     ['derived.no_docs;', 'no_docs'],
     ['Ci.Base_Name.UNDOCUMENTED;', 'UNDOCUMENTED'],
     ['@type {No_Interface_Docs', 'No_Interface_Docs'],
+  ]) {
+    const original = hover(service, snippet, symbol);
+    const updated = hover(wrapped, snippet, symbol);
+    assert.equal(ts.displayPartsToString(updated.documentation),
+      withSourceLink(ts.displayPartsToString(original.documentation), 'source/xpcom/with%20%23%20space/Base_Name.idl'));
+    assert.deepEqual({ ...updated, documentation: original.documentation }, original);
+  }
+});
+
+test('pins matching declarations to the indexed revision and falls back when the file changes', (t) => {
+  const { checkout, idlPath, plugin, hover, types } = fixture(t);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')));
+  const git = (...args) => execFileSync('git', ['-C', checkout, ...args], { encoding: 'utf8', env }).trim();
+  git('init', '--quiet', '--object-format=sha1');
+  git('-c', 'core.autocrlf=false', 'add', '--', 'xpcom/Base_Name.idl');
+  const tree = git('write-tree');
+  const revision = git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    '-c', 'commit.gpgsign=false', 'commit-tree', tree, '-m', 'Searchfox fixture');
+  const wrapped = plugin({ searchfoxRevision: revision });
+
+  for (const [snippet, symbol, declaration, comment, caseFile] of [
+    ['@type {Base_Name', 'Base_Name', 'interface /* comment in the header */ Base_Name', 'Interface description.'],
+    ['derived.app_version;', 'app_version', 'ACString app_version;', 'Attribute description.'],
+    ['Ci.Base_Name.LOAD_FLAGS_NONE;', 'LOAD_FLAGS_NONE', 'LOAD_FLAGS_NONE = ', 'Constant description.'],
+    ['derived.register_chrome(1);', 'register_chrome', 'long register_chrome(', 'Method description.'],
+    ['declare enum Base_Name_Shutdown_Phase', 'Base_Name_Shutdown_Phase', 'cenum Shutdown_Phase', 'Enum description.', types],
+    ['Ci.Base_Name.NOT_IN_SHUTDOWN;', 'NOT_IN_SHUTDOWN', 'NOT_IN_SHUTDOWN = 0', 'Enum member description.'],
+  ]) {
+    const line = idl.split('\n').findIndex((text) => text.includes(declaration)) + 1;
+    assert.ok(line > 0, declaration);
+    const updated = hover(wrapped, snippet, symbol, caseFile);
+    assert.equal(ts.displayPartsToString(updated.documentation),
+      withSourceLink(comment, `rev/${revision}/xpcom/Base_Name.idl#${line}`));
+  }
+
+  writeIdl(checkout, `\n${idl.replace('Method description.', 'Locally edited description.')}`);
+  const modifiedTime = new Date(Date.now() + 2000);
+  utimesSync(idlPath, modifiedTime, modifiedTime);
+  const edited = hover(wrapped, 'derived.register_chrome(1);', 'register_chrome');
+  assert.equal(ts.displayPartsToString(edited.documentation), withSourceLink('Locally edited description.'));
+
+  const missing = plugin({ searchfoxRevision: 'f'.repeat(40) });
+  const unavailable = hover(missing, 'derived.register_chrome(1);', 'register_chrome');
+  assert.equal(ts.displayPartsToString(unavailable.documentation), withSourceLink('Locally edited description.'));
+});
+
+test('falls back for missing declarations, WebIDL, JavaScript, missing paths and lookup errors', (t) => {
+  const { checkout, service, plugin, hover } = fixture(t);
+  writeIdl(checkout, idl.replace('attribute long no_docs;', ''));
+  const wrapped = plugin();
+  for (const [snippet, symbol] of [
+    ['derived.no_docs;', 'no_docs'],
     ['webThing.app_version;', 'app_version'],
     ['local();', 'local'],
   ]) {
@@ -307,7 +367,7 @@ test('discovers the nearest Firefox checkout lazily from a nested project', (t) 
   const snippet = 'derived.app_version;';
   const original = hover(service, snippet, 'app_version');
   const updated = hover(wrapped, snippet, 'app_version');
-  assert.equal(ts.displayPartsToString(updated.documentation), 'Firefox checkout description.');
+  assert.equal(ts.displayPartsToString(updated.documentation), withSourceLink('Firefox checkout description.'));
   assert.deepEqual({ ...updated, documentation: original.documentation }, original);
   assert.ok(fileProbes > 0);
   const firstFileProbes = fileProbes;
@@ -326,14 +386,14 @@ test('a .firefox link added during the session overrides a detected ancestor', (
   const wrapped = plugin({}, ts.sys, directory);
   const snippet = 'derived.app_version;';
   const symbol = 'app_version';
-  assert.equal(ts.displayPartsToString(hover(wrapped, snippet, symbol).documentation), 'Firefox checkout description.');
+  assert.equal(ts.displayPartsToString(hover(wrapped, snippet, symbol).documentation), withSourceLink('Firefox checkout description.'));
 
   const link = path.join(directory, '.firefox');
   symlinkSync(checkout, link, 'junction');
-  assert.equal(ts.displayPartsToString(hover(wrapped, snippet, symbol).documentation), 'Attribute description.');
+  assert.equal(ts.displayPartsToString(hover(wrapped, snippet, symbol).documentation), withSourceLink('Attribute description.'));
 
   rmSync(link);
-  assert.equal(ts.displayPartsToString(hover(wrapped, snippet, symbol).documentation), 'Firefox checkout description.');
+  assert.equal(ts.displayPartsToString(hover(wrapped, snippet, symbol).documentation), withSourceLink('Firefox checkout description.'));
 });
 
 test('discovers the Firefox checkout from a symlinked project directory', (t) => {
@@ -347,7 +407,7 @@ test('discovers the Firefox checkout from a symlinked project directory', (t) =>
 
   const wrapped = plugin({}, ts.sys, alias);
   const updated = hover(wrapped, 'derived.app_version;', 'app_version');
-  assert.equal(ts.displayPartsToString(updated.documentation), 'Firefox checkout description.');
+  assert.equal(ts.displayPartsToString(updated.documentation), withSourceLink('Firefox checkout description.'));
 });
 
 test('prefers an explicit path over .firefox and a project .firefox over source detection', (t) => {
@@ -360,10 +420,10 @@ test('prefers an explicit path over .firefox and a project .firefox over source 
   const wrapped = plugin(config);
   const snippet = 'derived.app_version;';
   const symbol = 'app_version';
-  assert.equal(ts.displayPartsToString(hover(wrapped, snippet, symbol).documentation), 'Attribute description.');
+  assert.equal(ts.displayPartsToString(hover(wrapped, snippet, symbol).documentation), withSourceLink('Attribute description.'));
   for (const configuredPath of ['chosen-checkout', configuredCheckout]) {
     config.firefoxPath = configuredPath;
-    assert.equal(ts.displayPartsToString(hover(wrapped, snippet, symbol).documentation), 'Configured checkout description.');
+    assert.equal(ts.displayPartsToString(hover(wrapped, snippet, symbol).documentation), withSourceLink('Configured checkout description.'));
   }
   config.firefoxPath = 'missing';
   assert.deepEqual(hover(wrapped, snippet, symbol), hover(service, snippet, symbol));
@@ -379,7 +439,7 @@ test('keeps the original hover when no checkout is available and picks up a late
   assert.deepEqual(hover(wrapped, snippet, symbol), hover(service, snippet, symbol));
 
   writeIdl(path.join(directory, '.firefox'));
-  assert.equal(ts.displayPartsToString(hover(wrapped, snippet, symbol).documentation), 'Attribute description.');
+  assert.equal(ts.displayPartsToString(hover(wrapped, snippet, symbol).documentation), withSourceLink('Attribute description.'));
 });
 
 test('indexes preferred filenames once and parses each file once, preserving fallback', (t) => {
@@ -397,12 +457,13 @@ test('indexes preferred filenames once and parses each file once, preserving fal
   };
   const lookup = createIdlLookup(sys, checkout);
   assert.deepEqual([scans, reads], [0, 0]);
-  assert.equal(lookup.getComment({ interfaceName: 'Base_Name' }), 'Interface description.');
-  assert.equal(lookup.getComment({ interfaceName: 'Base_Name', enumName: 'Shutdown_Phase' }), 'Enum description.');
-  assert.equal(lookup.getComment({ interfaceName: 'Base_Name', memberName: 'app_version' }), 'Attribute description.');
+  const file = ts.server.toNormalizedPath(idlPath);
+  assert.deepEqual(lookup.getDeclaration({ interfaceName: 'Base_Name' }), { file, comment: 'Interface description.' });
+  assert.deepEqual(lookup.getDeclaration({ interfaceName: 'Base_Name', enumName: 'Shutdown_Phase' }), { file, comment: 'Enum description.' });
+  assert.deepEqual(lookup.getDeclaration({ interfaceName: 'Base_Name', memberName: 'app_version' }), { file, comment: 'Attribute description.' });
   assert.deepEqual([scans, reads], [1, 1]);
   // Callback_Type lives in Base_Name.idl, so its lookup needs the full index.
-  assert.equal(lookup.getComment({ interfaceName: 'Callback_Type' }), 'Callback interface description.');
-  assert.equal(lookup.getComment({ interfaceName: 'Forward_Only' }), undefined);
+  assert.deepEqual(lookup.getDeclaration({ interfaceName: 'Callback_Type' }), { file, comment: 'Callback interface description.' });
+  assert.equal(lookup.getDeclaration({ interfaceName: 'Forward_Only' }), undefined);
   assert.deepEqual([scans, reads], [2, 2]);
 });
