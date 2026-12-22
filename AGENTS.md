@@ -2,7 +2,7 @@
 
 A TypeScript language-service (tsserver) plugin that adds XPIDL doc comments from a local
 Firefox checkout to the editor hover of XPCOM interfaces, methods, attributes and
-constants. It is a stopgap for `render-addon-proto` developers, in Zed first, until
+constants. It is a stopgap for developers working with Gecko, in Zed first, until
 Firefox's type generator emits the comments itself.
 
 ## Critical rules
@@ -16,8 +16,7 @@ Firefox's type generator emits the comments itself.
   `RELEASE_DEPLOY_KEY` secret in the `release` environment restricted to `main`.
 - One branch per GitHub issue, named `<issue-number>-<short-slug>`.
 - **Never commit secrets or env files.** `.env*` stays untracked.
-- **Never edit the Firefox checkout** (`../firefox`, linked as `.firefox` in
-  `render-addon-proto`). Read it, never change it.
+- **Never edit the Firefox checkout** (`../firefox`). Read it, never change it.
 - **No runtime dependencies.** Never `require('typescript')`: use the `typescript` object
   passed to `init`, which is the editor's copy (vtsls bundles its own). `typescript` is a
   devDependency for type checking only. Ask before adding any other dependency.
@@ -28,7 +27,7 @@ Firefox's type generator emits the comments itself.
 - Tests: `npx vitest run` for the full suite or `npx vitest run <file> -t "<name>"`
   for a single test. Vitest 5 requires Node.js 22.12 or later in the 22.x series,
   Node.js 24.x, or Node.js 26 and later.
-- Integration smoke test: `node test/tsserver-smoke.mjs ../render-addon-proto`.
+- Integration smoke test: `node test/tsserver-smoke.mjs ../firefox`.
   See the [end-to-end verification steps](docs/xpidl-hover-docs-brief.md#end-to-end-verification).
 
 There is no build step: the editor loads the CommonJS `.js` source as is. Types live in
@@ -37,7 +36,7 @@ chosen. Don't invent commands for them.
 
 Proven = typecheck and tests pass, plus the hover checks below. Typecheck and tests don't
 load the plugin into a real tsserver. For a hover change, give the exact steps to see it
-in Zed: the file in `render-addon-proto`, the symbol to hover, and the expected text.
+in Zed: the file in Firefox, the symbol to hover, and the expected text.
 
 ## Layout
 
@@ -70,11 +69,10 @@ brief's "Done when" list is the acceptance checklist.
   With the setting unset, check for `.firefox` in that folder first. Then look
   for a Firefox source root in the project's real directory or a parent.
 - Load it as a vtsls global plugin first (`lsp.vtsls.settings.vtsls.tsserver.globalPlugins`
-  in Zed). That needs no change to `render-addon-proto`. Ask before editing Zed's user
-  settings or anything in `render-addon-proto`. To confirm it loaded, set
-  `typescript.tsserver.log: "verbose"` and look for "Enabling plugin" or "Failed to load
-  module". The skipped `transform` plugin entry in that log is expected.
-- The plugin must not change what `npm run check` or `npm run lint` report in
-  `render-addon-proto`. Run both there before and after when checking a change.
+  in Zed). Ask before editing Zed's user settings.
+  To confirm the plugin loaded, set `typescript.tsserver.log: "verbose"` and look for
+  "Enabling plugin" or "Failed to load module".
+- The plugin must preserve TypeScript diagnostics. Compare them with the plugin
+  enabled and disabled in the Firefox smoke test.
 
 <!-- bootstrap-project (unversioned) · axes: ts + other (tsserver plugin) + library · 2026-12-16 -->

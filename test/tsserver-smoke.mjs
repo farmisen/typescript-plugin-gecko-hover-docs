@@ -10,49 +10,48 @@ import { fileURLToPath } from 'node:url';
 
 const pluginName = 'typescript-plugin-gecko-idl-docs';
 const pluginRoot = fileURLToPath(new URL('..', import.meta.url));
-const addonRoot = path.resolve(process.argv[2] ?? path.join(pluginRoot, '../render-addon-proto'));
-const tsserver = path.join(addonRoot, '.firefox/node_modules/typescript/lib/tsserver.js');
-const settings = 'extension/api/parent/ext-render-settings.js';
-const browser = 'extension/shared/browser.mjs';
-const panel = 'extension/api/parent/ext-render-panel.js';
+const firefoxRoot = path.resolve(process.argv[2] ?? path.join(pluginRoot, '../firefox'));
+const tsserver = path.join(firefoxRoot, 'node_modules/typescript/lib/tsserver.js');
+const manager = 'toolkit/mozapps/extensions/AddonManager.sys.mjs';
+const extension = 'toolkit/components/extensions/Extension.sys.mjs';
 const commandTimeout = 120_000;
 
 const registerChrome = {
-  file: panel, snippet: 'startup.registerChrome', symbol: 'registerChrome',
+  file: extension, snippet: 'lazy.aomStartup.registerChrome', symbol: 'registerChrome',
   before: 'XPIDL_amIAddonManagerStartup_registerChrome',
   after: ['An array of arrays', 'A locale package entry', 'A URL override entry'],
 };
-const createBrowser = {
-  file: browser, snippet: 'export function createBrowser(', symbol: 'createBrowser', before: 'A browser for a site.',
+const providerName = {
+  file: manager, snippet: 'function providerName(', symbol: 'providerName', before: '',
 };
 const cases = [
   registerChrome,
   {
-    file: browser, snippet: 'Services.appinfo.version', symbol: 'version',
+    file: manager, snippet: 'Services.appinfo.version', symbol: 'version',
     before: 'XPIDL_nsIXULAppInfo_version', after: ['The version of the XUL application.'],
   },
   {
-    file: settings, snippet: 'Ci.nsIAboutModule.ALLOW_SCRIPT', symbol: 'ALLOW_SCRIPT',
+    file: manager, snippet: 'Ci.nsIAboutModule.ALLOW_SCRIPT', symbol: 'ALLOW_SCRIPT',
     before: 'XPIDL_nsIAboutModule_ALLOW_SCRIPT', after: ['whether script should be enabled'],
   },
   {
-    file: browser, snippet: '@type {nsIXULAppInfo', symbol: 'nsIXULAppInfo',
+    file: manager, snippet: '@type {nsIXULAppInfo', symbol: 'nsIXULAppInfo',
     before: 'XPIDL_nsIXULAppInfo', after: ['A scriptable interface to the nsXULAppAPI structure.'],
   },
   {
-    file: browser, snippet: '@type {nsIEventTarget.DispatchFlags', symbol: 'DispatchFlags',
+    file: manager, snippet: '@type {nsIEventTarget.DispatchFlags', symbol: 'DispatchFlags',
     before: '', after: ['Flags used to customize the behaviour of a `Dispatch` call.'],
   },
   {
-    file: browser, snippet: 'Ci.nsIEventTarget.DISPATCH_AT_END', symbol: 'DISPATCH_AT_END',
+    file: manager, snippet: 'Ci.nsIEventTarget.DISPATCH_AT_END', symbol: 'DISPATCH_AT_END',
     before: 'XPIDL_nsIEventTarget_DispatchFlags_DISPATCH_AT_END', after: ['the dispatch is occurring from a running event'],
   },
-  { file: browser, snippet: 'document.title;', symbol: 'title', before: 'WEBIDL_Document_title' },
+  { file: manager, snippet: 'document.title;', symbol: 'title', before: 'WEBIDL_Document_title' },
   {
-    file: browser, snippet: 'Ci.nsIDocShell.APP_TYPE_UNKNOWN', symbol: 'APP_TYPE_UNKNOWN',
+    file: manager, snippet: 'Ci.nsIDocShell.APP_TYPE_UNKNOWN', symbol: 'APP_TYPE_UNKNOWN',
     before: 'XPIDL_nsIDocShell_AppType_APP_TYPE_UNKNOWN',
   },
-  createBrowser,
+  providerName,
 ];
 
 function runCommand(command, args, options) {
@@ -101,29 +100,21 @@ async function checkoutFingerprint(directory) {
   return fingerprint.digest('hex');
 }
 
-async function workspaceFingerprint() {
-  return {
-    'Add-on checkout': await checkoutFingerprint(addonRoot),
-    'Firefox checkout': await checkoutFingerprint(path.join(addonRoot, '.firefox')),
-  };
+async function assertCheckoutUnchanged(expected, phase) {
+  const current = await checkoutFingerprint(firefoxRoot);
+  assert.equal(current, expected, `Firefox checkout changed during the ${phase} pass. Rerun on a stable snapshot.`);
 }
 
-async function assertWorkspaceUnchanged(expected, phase) {
-  const current = await workspaceFingerprint();
-  for (const [checkout, fingerprint] of Object.entries(expected)) {
-    assert.ok(current[checkout] === fingerprint, `${checkout} changed during the ${phase} pass. Rerun on a stable snapshot.`);
-  }
-}
+const snapshot = await checkoutFingerprint(firefoxRoot);
 
-const snapshot = await workspaceFingerprint();
-
-// Open a buffer with extra cases without writing to the add-on checkout.
-const files = new Map([panel, browser, settings].map((file) => [file, readFileSync(path.join(addonRoot, file), 'utf8')]));
-files.set(browser, `${files.get(browser)}
+// Open a buffer with extra cases without writing to the Firefox checkout.
+const files = new Map([manager, extension].map((file) => [file, readFileSync(path.join(firefoxRoot, file), 'utf8')]));
+files.set(manager, `${files.get(manager)}
 /** @type {nsIXULAppInfo | undefined} */
 let xpidlSmokeAppInfo;
 /** @type {nsIEventTarget.DispatchFlags | undefined} */
 let xpidlSmokeFlags;
+Ci.nsIAboutModule.ALLOW_SCRIPT;
 Ci.nsIEventTarget.DISPATCH_AT_END;
 document.title;
 Ci.nsIDocShell.APP_TYPE_UNKNOWN;
@@ -136,23 +127,12 @@ function quickInfoLocation({ file, snippet, symbol }) {
   assert.notEqual(start, -1, `Missing ${snippet} in ${file}`);
   assert.notEqual(symbolOffset, -1, `Missing ${symbol} in ${snippet}`);
   const lines = source.slice(0, start + symbolOffset).split('\n');
-  return { file: path.join(addonRoot, file), line: lines.length, offset: lines.at(-1).length + 1 };
-}
-
-function runAddonChecks() {
-  return ['check', 'lint'].map((name) => {
-    const result = runCommand(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', name], {
-      cwd: addonRoot,
-      shell: process.platform === 'win32',
-      env: { ...process.env, NO_UPDATE_NOTIFIER: '1' },
-    });
-    return { name, status: result.status, stdout: result.stdout, stderr: result.stderr };
-  });
+  return { file: path.join(firefoxRoot, file), line: lines.length, offset: lines.at(-1).length + 1 };
 }
 
 async function runSmokeTest(pluginArgs) {
   const server = spawn(process.execPath, [tsserver, '--disableAutomaticTypingAcquisition', ...pluginArgs], {
-    cwd: addonRoot,
+    cwd: firefoxRoot,
     stdio: ['pipe', 'pipe', 'inherit'],
     timeout: 120_000,
   });
@@ -179,10 +159,10 @@ async function runSmokeTest(pluginArgs) {
   try {
     await request('configure', { preferences: { displayPartsForJSDoc: true } });
     await request('updateOpen', {
-      openFiles: [...files].map(([file, fileContent]) => ({ file: path.join(addonRoot, file), fileContent })),
+      openFiles: [...files].map(([file, fileContent]) => ({ file: path.join(firefoxRoot, file), fileContent })),
     });
     // Warm the TypeScript project without triggering an XPIDL lookup.
-    const ordinaryHover = await request('quickinfo', quickInfoLocation(createBrowser));
+    const ordinaryHover = await request('quickinfo', quickInfoLocation(providerName));
 
     const location = quickInfoLocation(registerChrome);
     const start = performance.now();
@@ -195,11 +175,15 @@ async function runSmokeTest(pluginArgs) {
       assert.deepEqual(response, firstHover);
     }
 
-    const responses = new Map([[registerChrome, firstHover], [createBrowser, ordinaryHover]]);
+    const responses = new Map([[registerChrome, firstHover], [providerName, ordinaryHover]]);
     for (const item of cases) {
       if (!responses.has(item)) responses.set(item, await request('quickinfo', quickInfoLocation(item)));
     }
-    return { responses, timings, checks: runAddonChecks() };
+    const diagnostics = new Map();
+    for (const file of files.keys()) {
+      diagnostics.set(file, await request('semanticDiagnosticsSync', { file: path.join(firefoxRoot, file) }));
+    }
+    return { responses, timings, diagnostics };
   } finally {
     server.stdin.end();
     output.close();
@@ -217,9 +201,9 @@ try {
   mkdirSync(nodeModules);
   symlinkSync(pluginRoot, path.join(nodeModules, pluginName), 'junction');
   const baseline = await runSmokeTest([]);
-  await assertWorkspaceUnchanged(snapshot, 'plugin-disabled');
+  await assertCheckoutUnchanged(snapshot, 'plugin-disabled');
   const enabled = await runSmokeTest(['--globalPlugins', pluginName, '--pluginProbeLocations', probe]);
-  await assertWorkspaceUnchanged(snapshot, 'plugin-enabled');
+  await assertCheckoutUnchanged(snapshot, 'plugin-enabled');
 
   for (const item of cases) {
     const { symbol, before, after } = item;
@@ -241,9 +225,9 @@ try {
     console.log(`${symbol}: ${after ? 'IDL docs with signature and range preserved' : 'identical quick info'}`);
   }
 
-  for (const [index, result] of enabled.checks.entries()) {
-    assert.deepEqual(result, baseline.checks[index], `npm run ${result.name} output or exit status changed`);
-    console.log(`npm run ${result.name}: identical stdout, stderr and exit status (${result.status})`);
+  for (const [file, diagnostics] of enabled.diagnostics) {
+    assert.deepEqual(diagnostics, baseline.diagnostics.get(file), `Diagnostics changed for ${file}`);
+    console.log(`${path.basename(file)}: identical TypeScript diagnostics`);
   }
   for (const [label, { timings: [first, ...repeats] }] of [['disabled', baseline], ['enabled', enabled]]) {
     const repeatTimes = repeats.map((time) => time.toFixed(1)).join(', ');
