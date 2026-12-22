@@ -3,14 +3,30 @@
 [![CI](https://github.com/farmisen/typescript-plugin-gecko-idl-docs/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/farmisen/typescript-plugin-gecko-idl-docs/actions/workflows/ci.yml)
 
 This TypeScript language-service plugin adds XPIDL comments from a local Firefox
-checkout to XPCOM hovers in Zed.
+checkout to XPCOM hovers in Zed and Visual Studio Code.
 
-## Install the pilot tarball
+## Get the pilot tarball
 
 Download the `typescript-plugin-gecko-idl-docs-<version>.tgz` asset from
 [GitHub Releases](https://github.com/farmisen/typescript-plugin-gecko-idl-docs/releases)
 when a pilot release is available. To try the current source, run `npm pack`
 from this repository and use the tarball it creates.
+
+## Prepare Firefox
+
+Follow Mozilla's [source setup guide](https://source.firefox.dev/docs/contributing/contribution_quickref.html#bootstrap-a-copy-of-the-firefox-source-code)
+if you need a Firefox checkout. Both editors use the checkout's TypeScript SDK.
+If `node_modules/typescript/lib/tsserver.js` is missing, run this command from
+the root of the Firefox checkout.
+
+```sh
+./mach npm ci
+```
+
+## Configure Zed
+
+Use Zed's `vtsls` language server. The pilot was verified with Firefox's
+TypeScript 6.0.3 SDK.
 
 Install the tarball into a dedicated npm prefix. Replace `/path/to/plugin.tgz`
 with the path to your tarball, keeping the quotes.
@@ -20,19 +36,6 @@ plugin_dir="$HOME/.local/share/gecko-idl-docs"
 mkdir -p "$plugin_dir"
 npm install --prefix "$plugin_dir" --no-save --no-package-lock "/path/to/plugin.tgz"
 printf '%s\n' "$plugin_dir"
-```
-
-## Configure Zed
-
-Use Zed's `vtsls` language server with the TypeScript SDK from your Firefox
-checkout. If you need a checkout, follow Mozilla's [source setup guide](https://source.firefox.dev/docs/contributing/contribution_quickref.html#bootstrap-a-copy-of-the-firefox-source-code).
-The pilot was verified with Firefox's TypeScript 6.0.3 SDK.
-
-If `node_modules/typescript/lib/tsserver.js` is missing, run this command
-from the root of the Firefox checkout.
-
-```sh
-./mach npm ci
 ```
 
 Open the Firefox checkout root as a Zed workspace and merge these entries into
@@ -77,10 +80,62 @@ For `location`, use the absolute directory printed above. It should contain
 }
 ```
 
+## Configure VS Code
+
+VS Code loads the npm plugin through a [local extension](https://code.visualstudio.com/api/references/contribution-points#contributestypescriptserverplugins).
+The steps below open
+an Extension Development Host with its own settings and extensions directory.
+The setup was verified in VS Code 1.145.2 with Firefox's TypeScript 6.0.3 SDK.
+
+In a shell with `npm` and the [VS Code `code` command](https://code.visualstudio.com/docs/configure/command-line),
+replace the two paths below with your tarball and Firefox checkout paths.
+
+```sh
+tarball="/absolute/path/to/plugin.tgz"
+firefox_dir="/absolute/path/to/firefox"
+vscode_dir=$(mktemp -d)
+
+cat > "$vscode_dir/package.json" <<'JSON'
+{
+  "name": "gecko-idl-docs-local",
+  "publisher": "local",
+  "version": "0.0.0",
+  "engines": { "vscode": "^1.100.0" },
+  "contributes": {
+    "typescriptServerPlugins": [
+      {
+        "name": "typescript-plugin-gecko-idl-docs",
+        "enableForWorkspaceTypeScriptVersions": true
+      }
+    ]
+  }
+}
+JSON
+
+npm install --prefix "$vscode_dir" --ignore-scripts --no-package-lock --save-exact "$tarball" &&
+  code --new-window --user-data-dir "$vscode_dir/profile" \
+    --extensions-dir "$vscode_dir/extensions" \
+    --extensionDevelopmentPath="$vscode_dir" "$firefox_dir"
+```
+
+In the development window, run **Preferences: Open User Settings (JSON)**.
+Replace the example path with the Firefox checkout's TypeScript `lib` directory.
+These settings select Firefox's SDK and its `tsserver` language service.
+
+```json
+{
+  "js/ts.tsdk.path": "/absolute/path/to/firefox/node_modules/typescript/lib",
+  "js/ts.experimental.useTsgo": false
+}
+```
+
+If VS Code prompts for Workspace Trust, trust your Firefox checkout to enable
+its workspace SDK. Open a JavaScript file and run **TypeScript: Restart TS Server**.
+
 ## Verify the hover
 
-Open one of these Firefox files in Zed. Run `editor: restart language server`
-from the command palette, then hover the indicated symbol.
+Open one of these Firefox files and hover the indicated symbol. In Zed, run
+`editor: restart language server` from the command palette first.
 
 | File | Symbol | Expected documentation |
 | --- | --- | --- |
