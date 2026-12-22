@@ -1,4 +1,4 @@
-# Release the pilot tarball
+# Release the npm tarball
 
 In the repository's GitHub settings, the `release` environment allows the branch
 `main`. Store the private half of a dedicated write-enabled repository deploy key

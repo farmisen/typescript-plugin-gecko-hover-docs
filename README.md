@@ -5,11 +5,11 @@
 This TypeScript language-service plugin adds XPIDL comments from a local Firefox
 checkout to XPCOM hovers in Zed and Visual Studio Code.
 
-## Get the pilot tarball
+## Get the npm tarball
 
 Download the `typescript-plugin-gecko-idl-docs-<version>.tgz` asset from
 [GitHub Releases](https://github.com/farmisen/typescript-plugin-gecko-idl-docs/releases)
-when a pilot release is available. To try the current source, run `npm pack`
+when a release is available. To try the current source, run `npm pack`
 from this repository and use the tarball it creates.
 
 ## Prepare Firefox
@@ -25,7 +25,7 @@ the root of the Firefox checkout.
 
 ## Configure Zed
 
-Use Zed's `vtsls` language server. The pilot was verified with Firefox's
+Use Zed's `vtsls` language server. This setup was verified with Firefox's
 TypeScript 6.0.3 SDK.
 
 Install the tarball into a dedicated npm prefix. Replace `/path/to/plugin.tgz`

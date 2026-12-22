@@ -42,7 +42,7 @@ in Zed: the file in Firefox, the symbol to hover, and the expected text.
 
 - `docs/xpidl-hover-docs-brief.md`: the spec. It covers how the plugin works, how to load
   it, what is out of scope, and the "Done when" checks. Read it before any change.
-- [Release guide](docs/releasing.md) for running the pilot release workflow.
+- [Release guide](docs/releasing.md) for running the release workflow.
 
 ## Tracker & status
 
