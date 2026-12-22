@@ -1,7 +1,46 @@
+const { execFileSync } = require('node:child_process');
+const { env } = require('node:process');
 const { createIdlLookup } = require('./xpidl');
 
 const IDL_MARKER = /<!--\s*binding_to\(idl,/;
 const XPIDL_MARKER = /<!--\s*binding_to\(idl,\s*(interface_name|method|attribute|const|class),\s*XPIDL_(\w+)\)\s*-->/;
+
+/** @param {string} root @param {string} file */
+function getRelativeSourcePath(root, file) {
+  const prefix = root.replaceAll('\\', '/').replace(/\/+$/, '') + '/';
+  const filePath = file.replaceAll('\\', '/');
+  if (!filePath.startsWith(prefix)) return;
+
+  const segments = filePath.slice(prefix.length).split('/');
+  if (segments.some((segment) => !segment || segment === '.' || segment === '..')) return;
+
+  return segments.join('/');
+}
+
+/** @param {string} root @param {string} revision @param {string} file @param {string} source */
+function matchesRevision(root, revision, file, source) {
+  const relativePath = getRelativeSourcePath(root, file);
+  if (!relativePath) return false;
+
+  try {
+    const committed = execFileSync('git', [
+      '--no-lazy-fetch', '--no-replace-objects', '-C', root, 'cat-file', 'blob', `${revision}^{commit}:${relativePath}`,
+    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 250, killSignal: 'SIGKILL', windowsHide: true });
+    return committed.replaceAll('\r\n', '\n') === source.replaceAll('\r\n', '\n');
+  } catch {
+    return false;
+  }
+}
+
+/** @param {string} root @param {string} file @param {string} [revision] @param {number} [line] */
+function getSourceLink(root, file, revision, line) {
+  const path = getRelativeSourcePath(root, file);
+  if (!path) return;
+
+  const sourcePath = path.split('/').map(encodeURIComponent).join('/');
+  const destination = revision && line ? `rev/${revision}/${sourcePath}#${line}` : `source/${sourcePath}`;
+  return `[View XPIDL declaration on Searchfox](<https://searchfox.org/firefox-main/${destination}>)`;
+}
 
 /**
  * @param {Pick<import('typescript').System, 'resolvePath' | 'realpath' | 'directoryExists' | 'fileExists'>} sys
@@ -166,6 +205,10 @@ function init({ typescript }) {
       );
       const service = info.languageService;
       const { sys } = typescript;
+      const configuredRevision = info.config?.searchfoxRevision ?? env.GECKO_IDL_DOCS_SEARCHFOX_REVISION;
+      const revision = typeof configuredRevision === 'string' && /^[0-9a-f]{40}$/i.test(configuredRevision)
+        ? configuredRevision.toLowerCase()
+        : undefined;
       /** @type {ReturnType<typeof createIdlLookup> | undefined} */
       let lookup;
       /** @type {{ projectDirectory: string, linkedCheckout: string, sourceRoot?: string | null } | undefined} */
@@ -236,19 +279,25 @@ function init({ typescript }) {
             lookup = undefined;
             return original;
           }
-          if (!lookup || lookup.root !== root) lookup = createIdlLookup(sys, root);
-          const comment = lookup.getComment(target);
-          if (!comment) return original;
+          if (!lookup || lookup.root !== root) {
+            lookup = createIdlLookup(sys, root, revision ? matchesRevision.bind(null, root, revision) : undefined);
+          }
+          const declaration = lookup.getDeclaration(target);
+          if (!declaration) return original;
+          const { comment, file, line } = declaration;
+          const link = getSourceLink(root, file, revision, line);
+          if (!comment && !link) return original;
 
           const updated = documentation.slice();
-          if (marker) {
+          if (comment && marker) {
             updated[index] = {
               ...updated[index],
               text: updated[index].text.replace(XPIDL_MARKER, () => comment),
             };
-          } else {
+          } else if (comment) {
             updated.push({ text: documentation.length ? `\n\n${comment}` : comment, kind: 'text' });
           }
+          if (link) updated.push({ text: updated.length ? `\n\n${link}` : link, kind: 'text' });
           return { ...original, documentation: updated };
         } catch {
           return original;

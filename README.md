@@ -3,7 +3,9 @@
 [![CI](https://github.com/farmisen/typescript-plugin-gecko-idl-docs/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/farmisen/typescript-plugin-gecko-idl-docs/actions/workflows/ci.yml)
 
 This TypeScript language-service plugin adds XPIDL comments from a local Firefox
-checkout to XPCOM hovers in Zed and Visual Studio Code.
+checkout to XPCOM hovers in Zed and Visual Studio Code. **View XPIDL declaration
+on Searchfox** links to the declaring file's path in Searchfox's `firefox-main`
+tree. Paths from an older branch or a local patch may be absent from that tree.
 
 ## Get the npm tarball
 
@@ -144,6 +146,20 @@ Open one of these Firefox files and hover the indicated symbol. In Zed, run
 
 See the [developer smoke test](https://github.com/farmisen/typescript-plugin-gecko-idl-docs/blob/main/docs/xpidl-hover-docs-brief.md#zed-smoke-test)
 for logging and troubleshooting steps.
+
+## Pin Searchfox links to a revision
+
+Copy the full 40-character commit ID from a Searchfox `firefox-main` permalink.
+Set `GECKO_IDL_DOCS_SEARCHFOX_REVISION` in the editor's environment and restart
+the TypeScript server. For a plugin configured in a `tsconfig.json` or
+`jsconfig.json`, the plugin entry's `searchfoxRevision` takes precedence. Both
+settings are optional and unset by default.
+
+A link jumps to the declaration line when the commit is available in local Git
+and the declaring file matches that revision. Verification requires Git with
+`--no-lazy-fetch` support. When verification is unavailable, the hover links to
+the file in Searchfox's current index. Restart the server after fetching a
+missing revision to clear the lookup cache.
 
 ## Use with another Gecko project
 

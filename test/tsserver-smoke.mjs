@@ -20,6 +20,7 @@ const registerChrome = {
   file: extension, snippet: 'lazy.aomStartup.registerChrome', symbol: 'registerChrome',
   before: 'XPIDL_amIAddonManagerStartup_registerChrome',
   after: ['An array of arrays', 'A locale package entry', 'A URL override entry'],
+  source: 'toolkit/mozapps/extensions/amIAddonManagerStartup.idl',
 };
 const providerName = {
   file: manager, snippet: 'function providerName(', symbol: 'providerName', before: '',
@@ -50,6 +51,7 @@ const cases = [
   {
     file: manager, snippet: 'Ci.nsIDocShell.APP_TYPE_UNKNOWN', symbol: 'APP_TYPE_UNKNOWN',
     before: 'XPIDL_nsIDocShell_AppType_APP_TYPE_UNKNOWN',
+    source: 'docshell/base/nsIDocShell.idl',
   },
   providerName,
 ];
@@ -133,6 +135,7 @@ function quickInfoLocation({ file, snippet, symbol }) {
 async function runSmokeTest(pluginArgs) {
   const server = spawn(process.execPath, [tsserver, '--disableAutomaticTypingAcquisition', ...pluginArgs], {
     cwd: firefoxRoot,
+    env: { ...process.env, GECKO_IDL_DOCS_SEARCHFOX_REVISION: '' },
     stdio: ['pipe', 'pipe', 'inherit'],
     timeout: 120_000,
   });
@@ -206,23 +209,30 @@ try {
   await assertCheckoutUnchanged(snapshot, 'plugin-enabled');
 
   for (const item of cases) {
-    const { symbol, before, after } = item;
+    const { symbol, before, after, source } = item;
     const original = baseline.responses.get(item);
     const current = enabled.responses.get(item);
     const originalDoc = docText(original.documentation);
     if (before) assert.ok(originalDoc.includes(before), `Expected ${before} in baseline hover for ${symbol}`);
     else assert.equal(originalDoc, '', `Expected an empty baseline hover for ${symbol}`);
 
-    if (after) {
-      for (const expected of after) {
-        assert.ok(docText(current.documentation).includes(expected), `Missing ${expected} in hover for ${symbol}`);
+    if (after || source) {
+      const currentDoc = docText(current.documentation);
+      for (const expected of after ?? []) {
+        assert.ok(currentDoc.includes(expected), `Missing ${expected} in hover for ${symbol}`);
       }
-      assert.ok(!docText(current.documentation).includes('binding_to(idl,'), `Marker still visible for ${symbol}`);
+      if (after) assert.ok(!currentDoc.includes('binding_to(idl,'), `Marker still visible for ${symbol}`);
+      if (source) {
+        const link = `[View XPIDL declaration on Searchfox](<https://searchfox.org/firefox-main/source/${source}>)`;
+        assert.ok(currentDoc.includes(link), `Missing Searchfox link for ${symbol}`);
+        assert.ok(!originalDoc.includes(link), `Unexpected Searchfox link without the plugin for ${symbol}`);
+      }
       assert.deepEqual({ ...current, documentation: original.documentation }, original, symbol);
     } else {
       assert.deepEqual(current, original, symbol);
     }
-    console.log(`${symbol}: ${after ? 'IDL docs with signature and range preserved' : 'identical quick info'}`);
+    const result = [after && 'IDL docs', source && 'Searchfox link'].filter(Boolean).join(' and ');
+    console.log(`${symbol}: ${result ? `${result} with signature and range preserved` : 'identical quick info'}`);
   }
 
   for (const [file, diagnostics] of enabled.diagnostics) {
