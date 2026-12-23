@@ -19,7 +19,11 @@ const commandTimeout = 120_000;
 const registerChrome = {
   file: extension, snippet: 'lazy.aomStartup.registerChrome', symbol: 'registerChrome',
   before: 'XPIDL_amIAddonManagerStartup_registerChrome',
-  after: ['An array of arrays', 'A locale package entry', 'A URL override entry'],
+  after: ['with a `destruct()` method'],
+  tags: [
+    ['param', 'manifestURI', 'The base manifest URI'],
+    ['param', 'entries', 'An array of arrays', 'A locale package entry', 'A URL override entry'],
+  ],
   source: 'toolkit/mozapps/extensions/amIAddonManagerStartup.idl',
 };
 const providerName = {
@@ -30,6 +34,27 @@ const cases = [
   {
     file: manager, snippet: 'Services.appinfo.version', symbol: 'version',
     before: 'XPIDL_nsIXULAppInfo_version', after: ['The version of the XUL application.'],
+    tags: [['returns', 'an empty string if XREAppData.version is not set.']],
+  },
+  {
+    file: manager, snippet: 'return file.hostPath();', symbol: 'hostPath',
+    before: 'XPIDL_nsIFile_hostPath', after: ['Returns path as exists on the host.'],
+    tags: [['returns', '`Promise<nsCString, nsresult>`', 'resolves with translated path', 'failed to translate the path.']],
+  },
+  {
+    file: manager, snippet: 'return request.isPending();', symbol: 'isPending',
+    before: 'XPIDL_nsIRequest_isPending', after: ['Indicates whether the request is pending.'],
+    tags: [['return', 'TRUE if the request has yet to reach completion.', 'FALSE if the request has reached completion']],
+  },
+  {
+    file: manager, snippet: 'clipboardHelper.copyStringToClipboard(', symbol: 'copyStringToClipboard',
+    before: 'XPIDL_nsIClipboardHelper_copyStringToClipboard', after: ['copy string to given clipboard'],
+    tags: [
+      ['param', 'aString', 'the string to copy to the clipboard'],
+      ['param', 'aClipboardID', 'the ID of the clipboard to copy to'],
+      ['param', 'aSettingWindowContext', 'The window context that is setting the clipboard'],
+      ['param', 'aSensitive', 'optional flag to indicate that data is sensitive'],
+    ],
   },
   {
     file: manager, snippet: 'Ci.nsIAboutModule.ALLOW_SCRIPT', symbol: 'ALLOW_SCRIPT',
@@ -120,6 +145,18 @@ Ci.nsIAboutModule.ALLOW_SCRIPT;
 Ci.nsIEventTarget.DISPATCH_AT_END;
 document.title;
 Ci.nsIDocShell.APP_TYPE_UNKNOWN;
+/** @param {nsIFile} file */
+function xpidlSmokeHostPath(file) {
+  return file.hostPath();
+}
+/** @param {nsIRequest} request */
+function xpidlSmokePending(request) {
+  return request.isPending();
+}
+/** @param {nsIClipboardHelper} clipboardHelper */
+function xpidlSmokeClipboard(clipboardHelper) {
+  clipboardHelper.copyStringToClipboard("", 0);
+}
 `);
 
 function quickInfoLocation({ file, snippet, symbol }) {
@@ -209,7 +246,7 @@ try {
   await assertCheckoutUnchanged(snapshot, 'plugin-enabled');
 
   for (const item of cases) {
-    const { symbol, before, after, source } = item;
+    const { symbol, before, after, source, tags } = item;
     const original = baseline.responses.get(item);
     const current = enabled.responses.get(item);
     const originalDoc = docText(original.documentation);
@@ -227,7 +264,24 @@ try {
         assert.ok(currentDoc.includes(link), `Missing Searchfox link for ${symbol}`);
         assert.ok(!originalDoc.includes(link), `Unexpected Searchfox link without the plugin for ${symbol}`);
       }
-      assert.deepEqual({ ...current, documentation: original.documentation }, original, symbol);
+      const originalTags = original.tags ?? [];
+      const addedTags = (current.tags ?? []).slice(originalTags.length);
+      assert.deepEqual((current.tags ?? []).slice(0, originalTags.length), originalTags, symbol);
+      assert.equal(addedTags.length, tags?.length ?? 0, `Unexpected tag count for ${symbol}`);
+      for (const [index, [name, ...fragments]] of (tags ?? []).entries()) {
+        const tag = addedTags[index];
+        assert.equal(tag.name, name, symbol);
+        const tagText = docText(tag.text);
+        if (name === 'param') {
+          assert.ok(tagText.startsWith(`${fragments[0]} `), `Wrong parameter in tag for ${symbol}`);
+        }
+        for (const fragment of name === 'param' ? fragments.slice(1) : fragments) {
+          assert.ok(tagText.includes(fragment), `Missing ${fragment} from ${name} tag for ${symbol}`);
+          assert.ok(!currentDoc.includes(fragment), `Duplicated ${fragment} in the hover for ${symbol}`);
+        }
+      }
+      assert.deepEqual({ ...current, documentation: undefined, tags: undefined },
+        { ...original, documentation: undefined, tags: undefined }, symbol);
     } else {
       assert.deepEqual(current, original, symbol);
     }

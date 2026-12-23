@@ -13,6 +13,7 @@ const HEADER_TOKEN = new RegExp(
   String.raw`${OPAQUE}|\binterface${GAP}+(\w+)${GAP}*(?::${GAP}*\w+${GAP}*)?\{|[{};]`, 'g',
 );
 const MEMBER_TOKEN = new RegExp(`${OPAQUE}|\\w+|[{}()[\\];,=]`, 'g');
+const PARAMETER_NAME = /^(?:\[[^\]\s]+\]|[a-z_$][\w$.]*)(?=\s|[,:]|$)/i;
 const EXCLUDED_DIRECTORIES = ['**/.git', '**/.hg', '**/node_modules', '**/obj*'];
 // Most XPCOM interfaces have a matching filename in one of these source trees.
 const PREFERRED_GLOBS = [
@@ -22,11 +23,98 @@ const PREFERRED_GLOBS = [
 
 /** @param {string} comment */
 function cleanComment(comment) {
-  const text = comment.slice(3, -2).replace(/^[ \t]*\* ?/gm, '').trim();
-  // Keep adjacent parameter descriptions separate and render aligned lists as Markdown lists.
-  return text
-    .replace(/([^\r\n])(\r?\n)(?=@param[ \t])/g, '$1$2$2')
-    .replace(/(^|\r?\n)[ \t]{4,}(?=(?:[-+*]|\d+[.)])[ \t])/g, '$1');
+  return comment.slice(3, -2).replace(/^[ \t]*\* ?/gm, '').trim();
+}
+
+/** @param {string} body */
+function deindentTagBody(body) {
+  const [first, ...continuation] = body.trimEnd().split(/\r?\n/);
+  const margins = continuation.filter((line) => line.trim()).map((line) => line.length - line.trimStart().length);
+  const indentation = margins.length ? Math.min(...margins) : 0;
+  return [first, ...continuation.map((line) => line.slice(indentation))].join('\n').trim();
+}
+
+/**
+ * @param {string} name
+ * @param {string} text
+ * @param {readonly string[]} parameterNames
+ * @returns {import('typescript').JSDocTagInfo[] | undefined}
+ */
+function parseHoverTag(name, text, parameterNames) {
+  if (name !== 'param' && name !== 'return' && name !== 'returns') return;
+  let body = deindentTagBody(text);
+  const type = body.match(/^\{([^}\r\n]+)\}(?=\s|$)/);
+  if (type) body = body.slice(type[0].length).trimStart();
+  const typeLabel = type ? `\`${type[1]}\`` : '';
+
+  if (name !== 'param') {
+    const description = [typeLabel, body].filter(Boolean).join(' ');
+    if (description) return [{ name, text: [{ text: description, kind: 'text' }] }];
+    return;
+  }
+
+  const direction = body.match(/^\[(?:in|out|inout)\]\s+(?=\S)/i);
+  if (direction) body = body.slice(direction[0].length);
+  const parameter = body.match(PARAMETER_NAME)?.[0];
+  if (!parameter) return;
+  const parameters = [parameter];
+  body = body.slice(parameter.length).trimStart();
+  // A comma may introduce another parameter or separate the name from its prose.
+  while (body.startsWith(',')) {
+    body = body.slice(1).trimStart();
+    const next = body.match(PARAMETER_NAME)?.[0];
+    if (!next || !parameterNames.includes(next) || parameters.includes(next)) break;
+    parameters.push(next);
+    body = body.slice(next.length).trimStart();
+  }
+  const description = [typeLabel, direction?.[0].trim(), body.replace(/^:/, '').trimStart()].filter(Boolean).join(' ');
+  return parameters.map((parameterName) => {
+    const parts = [{ text: parameterName, kind: 'parameterName' }];
+    if (description) parts.push({ text: ' ', kind: 'space' }, { text: description, kind: 'text' });
+    return { name, text: parts };
+  });
+}
+
+/** @param {string} source @param {readonly string[]} [parameterNames] */
+function splitHoverDocumentation(source, parameterNames = []) {
+  const blocks = [];
+  let fence;
+  for (const match of source.matchAll(/^[ \t]*(?:(`{3,}|~{3,})([^\r\n]*)|@([a-z][\w-]*)(?=[ \t\r\n]|$)[ \t]*)/gim)) {
+    const [, delimiter, rest, name] = match;
+    if (delimiter) {
+      if (!fence) fence = delimiter;
+      else if (delimiter.startsWith(fence) && !rest.trim()) fence = undefined;
+    } else if (!fence) {
+      blocks.push({ start: match.index, body: match.index + match[0].length, name });
+    }
+  }
+
+  let comment = source.slice(0, blocks[0]?.start ?? source.length);
+  /** @type {import('typescript').JSDocTagInfo[]} */
+  const tags = [];
+  /** @type {import('typescript').JSDocTagInfo | undefined} */
+  let returnTag;
+  const returnDescriptions = new Set();
+  for (const [index, block] of blocks.entries()) {
+    const end = blocks[index + 1]?.start ?? source.length;
+    const parsed = parseHoverTag(block.name, source.slice(block.body, end), parameterNames);
+    if (!parsed) {
+      comment += source.slice(block.start, end);
+    } else if (block.name === 'param') {
+      tags.push(...parsed);
+    } else {
+      if (!returnTag) {
+        returnTag = parsed[0];
+        tags.push(returnTag);
+      }
+      const description = parsed[0].text?.[0]?.text;
+      if (description) returnDescriptions.add(description);
+    }
+  }
+  if (returnTag) returnTag.text = [{ text: [...returnDescriptions].join('\n\n'), kind: 'text' }];
+  // Keep legacy prose formatting while preserving indentation inside structured tags.
+  const prose = comment.trim().replace(/(^|\r?\n)[ \t]{4,}(?=(?:[-+*]|\d+[.)])[ \t])/g, '$1');
+  return { comment: prose, tags };
 }
 
 /** @param {string} source */
@@ -226,4 +314,4 @@ function createIdlLookup(sys, root, matchesSource) {
   };
 }
 
-module.exports = { createIdlLookup };
+module.exports = { createIdlLookup, splitHoverDocumentation };

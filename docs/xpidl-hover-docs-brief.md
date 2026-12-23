@@ -47,8 +47,11 @@ returns a proxy of `info.languageService` that overrides
    Watch for attribute lists between the comment and the declaration
    (`[implicit_jscontext]`, `[infallible]`, `[must_use]`) and for multiline
    declarations.
-5. Return the quick info with the marker swapped for the cleaned-up comment
-   when one exists. When the declaration is found, add a link to its file
+5. Return the quick info with the marker swapped for the comment's prose.
+   Present `@param`, `@return`, and `@returns` as the editor's native hover
+   tags. Distinct XPIDL return descriptions share one return section, and
+   existing editor tags take precedence for the same parameter or return value.
+   When the declaration is found, add a link to its file
    on Searchfox using the path relative to the checkout. If an indexed revision
    is configured and local Git confirms the file matches it, link to the
    declaration line in that revision. Unverified files use a file-level link
@@ -153,9 +156,14 @@ points to the directory containing `node_modules`. Restore your previous log
 setting and restart the language server after the smoke test.
 
 Hover `registerChrome` in `toolkit/components/extensions/Extension.sys.mjs`.
+Look for `@param` entries for `manifestURI` and `entries`, including the
+locale and override list, and the note that `destruct()` unregisters the entries.
 Click **View XPIDL declaration on Searchfox** to open
-`toolkit/mozapps/extensions/amIAddonManagerStartup.idl`. The signature and the
-description of the registry entries should remain visible in the hover.
+`toolkit/mozapps/extensions/amIAddonManagerStartup.idl`.
+
+Hover `hostPath` in the `nsIFile` declaration in
+`tools/@types/generated/lib.gecko.xpcom.d.ts`. Its `@returns` entry
+describes when the returned promise resolves or rejects.
 
 ### End-to-end verification
 
