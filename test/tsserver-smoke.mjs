@@ -96,6 +96,7 @@ const cases = [
   {
     file: manager, snippet: 'sourceLinkWidget?.forWindow(', symbol: 'forWindow', before: '',
     javascriptSource: customizableUI,
+    returnedMemberDoc: 'a method to obtain a single window wrapper for a widget,\nin the window w passed as the only argument;',
   },
   {
     file: manager, snippet: 'Ci.nsIDocShell.APP_TYPE_UNKNOWN', symbol: 'APP_TYPE_UNKNOWN',
@@ -276,7 +277,7 @@ try {
   await assertCheckoutUnchanged(snapshot, 'plugin-enabled');
 
   for (const item of cases) {
-    const { symbol, before, after, source, tags, availability, javascriptSource } = item;
+    const { symbol, before, after, source, tags, availability, javascriptSource, returnedMemberDoc } = item;
     const original = baseline.responses.get(item);
     const current = enabled.responses.get(item);
     const originalDoc = docText(original.documentation);
@@ -285,7 +286,7 @@ try {
 
     if (javascriptSource) {
       const link = `[View JavaScript declaration on Searchfox](<https://searchfox.org/firefox-main/source/${javascriptSource}>)`;
-      assert.equal(docText(current.documentation), originalDoc ? `${originalDoc}\n\n${link}` : link, symbol);
+      assert.equal(docText(current.documentation), [originalDoc, returnedMemberDoc, link].filter(Boolean).join('\n\n'), symbol);
       assert.deepEqual({ ...current, documentation: original.documentation }, original, symbol);
     } else if (availability) {
       const currentDoc = docText(current.documentation);
@@ -326,7 +327,8 @@ try {
     } else {
       assert.deepEqual(current, original, symbol);
     }
-    const result = [after && 'IDL docs', (source || javascriptSource) && 'Searchfox link', availability && 'WebIDL availability']
+    const result = [after && 'IDL docs', returnedMemberDoc && 'returned member docs',
+      (source || javascriptSource) && 'Searchfox link', availability && 'WebIDL availability']
       .filter(Boolean).join(' and ');
     console.log(`${symbol}: ${result ? `${result} with signature and range preserved` : 'identical quick info'}`);
   }

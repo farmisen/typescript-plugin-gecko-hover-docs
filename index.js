@@ -47,6 +47,79 @@ function getRelativeSourcePath(root, file) {
   return segments.join('/');
 }
 
+/** @param {import('typescript').SymbolDisplayPart[]} parts @param {number} start @param {number} end */
+function sliceDisplayParts(parts, start, end) {
+  const selected = [];
+  let offset = 0;
+  for (const part of parts) {
+    const next = offset + part.text.length;
+    if (offset >= end) break;
+    if (next > start) {
+      const text = part.text.slice(Math.max(0, start - offset), end - offset);
+      if (text) selected.push(text === part.text ? part : { ...part, text });
+    }
+    offset = next;
+  }
+  return selected;
+}
+
+/**
+ * @param {import('typescript').SymbolDisplayPart[]} parts
+ * @param {{ text: string, offset: number }[]} lines
+ * @param {number} index
+ * @param {RegExpExecArray} entry
+ */
+function readMemberEntry(parts, lines, index, entry) {
+  const { text, offset } = lines[index];
+  const description = sliceDisplayParts(parts, offset + text.length - entry[3].length, offset + text.length);
+  let last = index;
+  let indent = Infinity;
+  for (let next = index + 1; next < lines.length; next++) {
+    const leading = lines[next].text.search(/\S/);
+    if (leading < 0) continue;
+    if (leading < entry[1].length) break;
+    indent = Math.min(indent, leading);
+    last = next;
+  }
+  for (const line of lines.slice(index + 1, last + 1)) {
+    if (description.length) description.push({ kind: 'text', text: '\n' });
+    if (line.text.trim()) {
+      description.push(...sliceDisplayParts(parts, line.offset + indent, line.offset + line.text.length));
+    }
+  }
+  return description;
+}
+
+/** @param {(import('typescript').SymbolDisplayPart[] | undefined)[]} sections @param {string} member */
+function getMemberDescription(sections, member) {
+  /** @type {import('typescript').SymbolDisplayPart[] | undefined} */
+  let description = undefined;
+  for (const parts of sections) {
+    if (!parts?.length) continue;
+    const text = parts.map((part) => part.text).join('');
+    const lines = Array.from(text.matchAll(/[^\n]*(?:\n|$)/g), (line) => ({
+      text: line[0].replace(/\r?\n$/, ''), offset: line.index,
+    }));
+    let fence;
+    for (const [index, line] of lines.entries()) {
+      const marker = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line.text);
+      if (fence) {
+        if (marker?.[1].startsWith(fence) && !marker[2].trim()) fence = undefined;
+        continue;
+      }
+      if (marker) {
+        fence = marker[1];
+        continue;
+      }
+      const entry = /^([ \t]*[-*+][ \t]+)`?([^`:\s()]+)(?:\([^)]*\))?`?[ \t]*:[ \t]*(.*)$/.exec(line.text);
+      if (entry?.[2] !== member) continue;
+      if (description !== undefined) return;
+      description = readMemberEntry(parts, lines, index, entry);
+    }
+  }
+  return description?.length ? description : undefined;
+}
+
 /** @param {string} root @param {string} revision @param {string} file @param {string} source */
 function matchesRevision(root, revision, file, source) {
   const relativePath = getRelativeSourcePath(root, file);
@@ -183,6 +256,56 @@ function init({ typescript }) {
   function getReferencedSymbol(checker, name) {
     const symbol = checker.getSymbolAtLocation(name);
     return symbol && (symbol.flags & typescript.SymbolFlags.Alias) ? checker.getAliasedSymbol(symbol) : symbol;
+  }
+
+  /**
+   * @param {import('typescript').SourceFile} sourceFile
+   * @param {number} position
+   * @param {import('typescript').Node} [node]
+   * @returns {import('typescript').Identifier | import('typescript').StringLiteralLike | undefined}
+   */
+  function nameAtPosition(sourceFile, position, node = sourceFile) {
+    if (position < node.pos || position > node.end) return;
+    if ((typescript.isIdentifier(node) || typescript.isStringLiteralLike(node)) &&
+        position >= node.getStart(sourceFile)) return node;
+    for (const child of node.getChildren(sourceFile)) {
+      const name = nameAtPosition(sourceFile, position, child);
+      if (name) return name;
+    }
+  }
+
+  /** @param {import('typescript').TypeChecker} checker @param {import('typescript').Expression} expression */
+  function followLocalConstAliases(checker, expression) {
+    while (true) {
+      if (typescript.isParenthesizedExpression(expression)) {
+        expression = expression.expression;
+        continue;
+      }
+      if (!typescript.isIdentifier(expression)) return expression;
+      const declarations = checker.getSymbolAtLocation(expression)?.getDeclarations();
+      if (declarations?.length !== 1 || !typescript.isVariableDeclaration(declarations[0])) return expression;
+      const declaration = declarations[0];
+      const initializer = declaration.initializer;
+      if (!typescript.isVariableDeclarationList(declaration.parent) ||
+          !(declaration.parent.flags & typescript.NodeFlags.Const) || !initializer ||
+          initializer.getSourceFile() !== expression.getSourceFile() || initializer.end > expression.pos) return expression;
+      expression = initializer;
+    }
+  }
+
+  /** @param {import('typescript').TypeChecker} checker @param {import('typescript').Expression} callee */
+  function getCalleeDeclarations(checker, callee) {
+    if (!typescript.isPropertyAccessExpression(callee) && !typescript.isElementAccessExpression(callee)) {
+      return getReferencedSymbol(checker, callee)?.getDeclarations();
+    }
+    const name = typescript.isPropertyAccessExpression(callee) ? callee.name : callee.argumentExpression;
+    if (!typescript.isIdentifier(name) && !typescript.isStringLiteralLike(name)) return;
+    if (typescript.isElementAccessExpression(callee) && !typescript.isStringLiteralLike(name)) return;
+
+    // The receiver's declared type can hide a replacement method in its initializer.
+    const receiver = followLocalConstAliases(checker, callee.expression);
+    const type = checker.getNonNullableType(checker.getTypeAtLocation(receiver));
+    return checker.getPropertyOfType(type, name.text)?.getDeclarations();
   }
 
   /** @param {import('typescript').TypeChecker} checker @param {import('typescript').Node} name */
@@ -341,12 +464,94 @@ function init({ typescript }) {
         return defaultCheckout.sourceRoot;
       }
 
+      /** @param {string} root @param {string} fileName */
+      function getJavaScriptSource(root, fileName) {
+        if (!JAVASCRIPT_SOURCE.test(fileName) || !sys.fileExists(fileName)) return;
+        const file = sys.realpath?.(fileName) ?? fileName;
+        const relativePath = getRelativeSourcePath(root, file);
+        if (!relativePath || !JAVASCRIPT_SOURCE.test(file)) return;
+        const directories = relativePath.split('/').slice(0, -1);
+        if (directories[0]?.startsWith('obj') || directories.some((directory) =>
+          directory === 'node_modules' || directory === '.git' || directory === '.hg' || directory.startsWith('obj-'))) return;
+        return file;
+      }
+
+      /**
+       * @param {NonNullable<typeof javascriptCheckout>} checkout
+       * @param {string} fileName
+       * @param {number} position
+       */
+      function getJavaScriptSourceLink({ root, revisions }, fileName, position) {
+        const definitions = service.getDefinitionAtPosition(fileName, position);
+        if (!definitions?.length || definitions.some((definition) => definition.unverified)) return;
+
+        const first = definitions[0];
+        const file = getJavaScriptSource(root, first.fileName);
+        if (!file) return;
+        if (definitions.slice(1).some((definition) =>
+          getJavaScriptSource(root, definition.fileName) !== file)) return;
+
+        let line;
+        if (revision && definitions.every((definition) => definition.textSpan.start === first.textSpan.start)) {
+          const source = service.getProgram()?.getSourceFile(first.fileName);
+          if (source) {
+            let verified = revisions.get(source);
+            if (verified === undefined) {
+              verified = matchesRevision(root, revision, file, source.text);
+              revisions.set(source, verified);
+            }
+            if (verified) line = source.getLineAndCharacterOfPosition(first.textSpan.start).line + 1;
+          }
+        }
+        return getSourceLink(root, file, revision, line, 'JavaScript');
+      }
+
+      /** @param {string} root @param {string} fileName @param {number} position */
+      function getReturnedMemberDescription(root, fileName, position) {
+        const program = service.getProgram();
+        const source = program?.getSourceFile(fileName);
+        if (!program || !source) return;
+        const member = nameAtPosition(source, position);
+        if (!member) return;
+        const access = member.parent;
+        if (!((typescript.isPropertyAccessExpression(access) && access.name === member) ||
+              (typescript.isElementAccessExpression(access) && access.argumentExpression === member &&
+                typescript.isStringLiteralLike(member)))) return;
+
+        const checker = program.getTypeChecker();
+        const call = followLocalConstAliases(checker, access.expression);
+        if (!typescript.isCallExpression(call)) return;
+        const signature = checker.getResolvedSignature(call);
+        const declaration = signature?.getDeclaration();
+        if (!signature || !declaration) return;
+
+        // A type annotation can supply the signature of a different function.
+        const callee = followLocalConstAliases(checker, call.expression);
+        if (callee !== declaration) {
+          const declarations = getCalleeDeclarations(checker, callee);
+          if (declarations?.length !== 1) return;
+          const [owner] = declarations;
+          if (owner !== declaration && (!typescript.isPropertyAssignment(owner) || owner.initializer !== declaration)) return;
+        }
+        if (!getJavaScriptSource(root, declaration.getSourceFile().fileName)) return;
+
+        const receiver = checker.getNonNullableType(checker.getTypeAtLocation(access.expression));
+        const selected = checker.getPropertyOfType(receiver, member.text)?.getDeclarations();
+        const returned = checker.getNonNullableType(checker.getTypeAtLocation(call));
+        const candidates = checker.getPropertyOfType(returned, member.text)?.getDeclarations();
+        if (!selected?.length || !candidates || selected.some((item) => !candidates.includes(item))) return;
+
+        const documentation = [signature.getDocumentationComment(checker), ...signature.getJsDocTags()
+          .filter(({ name }) => name === 'returns' || name === 'return').map(({ text }) => text)];
+        return getMemberDescription(documentation, member.text);
+      }
+
       /**
        * @param {import('typescript').QuickInfo} original
        * @param {string} fileName
        * @param {number} position
        */
-      function addJavaScriptSourceLink(original, fileName, position) {
+      function addJavaScriptHover(original, fileName, position) {
         const root = getFirefoxRoot();
         if (!root) return original;
         const canonicalRoot = sys.realpath?.(root) ?? root;
@@ -355,43 +560,21 @@ function init({ typescript }) {
           javascriptCheckout = { root: canonicalRoot, revisions: new WeakMap() };
         }
 
-        const definitions = service.getDefinitionAtPosition(fileName, position);
-        if (!definitions?.length || definitions.some((definition) =>
-          definition.unverified || !JAVASCRIPT_SOURCE.test(definition.fileName) ||
-          !sys.fileExists(definition.fileName))) return original;
-
-        const first = definitions[0];
-        const file = sys.realpath?.(first.fileName) ?? first.fileName;
-        const relativePath = getRelativeSourcePath(canonicalRoot, file);
-        if (!relativePath || !JAVASCRIPT_SOURCE.test(file)) return original;
-        const directories = relativePath.split('/').slice(0, -1);
-        if (directories[0]?.startsWith('obj') || directories.some((directory) =>
-          directory === 'node_modules' || directory === '.git' || directory === '.hg' || directory.startsWith('obj-'))) {
-          return original;
-        }
-        if (definitions.slice(1).some((definition) =>
-          (sys.realpath?.(definition.fileName) ?? definition.fileName) !== file)) return original;
-
-        let line;
-        if (revision && definitions.every((definition) => definition.textSpan.start === first.textSpan.start)) {
-          const source = service.getProgram()?.getSourceFile(first.fileName);
-          if (source) {
-            let verified = javascriptCheckout.revisions.get(source);
-            if (verified === undefined) {
-              verified = matchesRevision(canonicalRoot, revision, file, source.text);
-              javascriptCheckout.revisions.set(source, verified);
-            }
-            if (verified) line = source.getLineAndCharacterOfPosition(first.textSpan.start).line + 1;
-          }
-        }
-
-        const link = getSourceLink(canonicalRoot, file, revision, line, 'JavaScript');
-        if (!link) return original;
+        const link = getJavaScriptSourceLink(javascriptCheckout, fileName, position);
         const documentation = original.documentation ?? [];
-        return {
-          ...original,
-          documentation: [...documentation, { kind: 'text', text: documentation.length ? `\n\n${link}` : link }],
-        };
+        const { memberVariableElement, memberFunctionElement, memberGetAccessorElement, memberSetAccessorElement } = typescript.ScriptElementKind;
+        const canDescribe = !original.tags?.length && !documentation.some((part) => part.text.trim()) &&
+          (original.kind === memberVariableElement || original.kind === memberFunctionElement ||
+            original.kind === memberGetAccessorElement || original.kind === memberSetAccessorElement);
+        const prose = canDescribe ? getReturnedMemberDescription(canonicalRoot, fileName, original.textSpan.start) : undefined;
+        if (!prose && !link) return original;
+        const updated = documentation.slice();
+        if (prose) {
+          if (updated.length) updated.push({ kind: 'text', text: '\n\n' });
+          updated.push(...prose);
+        }
+        if (link) updated.push({ kind: 'text', text: updated.length ? `\n\n${link}` : link });
+        return { ...original, documentation: updated };
       }
 
       /** @type {import('typescript').LanguageService['getQuickInfoAtPosition']} */
@@ -408,7 +591,7 @@ function init({ typescript }) {
           if (!marker && !webMarker) {
             if (documentation.some((part) => IDL_MARKER.test(part.text))) return original;
             if (original.kind !== typescript.ScriptElementKind.typeElement) {
-              return addJavaScriptSourceLink(original, fileName, position);
+              return addJavaScriptHover(original, fileName, position);
             }
           }
 
@@ -416,21 +599,7 @@ function init({ typescript }) {
           const sourceFile = program?.getSourceFile(fileName);
           if (!program || !sourceFile) return original;
 
-          /**
-           * @param {import('typescript').Node} node
-           * @returns {import('typescript').Identifier | import('typescript').StringLiteralLike | undefined}
-           */
-          function nameAtPosition(node) {
-            if (position < node.pos || position > node.end) return;
-            if ((typescript.isIdentifier(node) || typescript.isStringLiteralLike(node)) &&
-                position >= node.getStart(sourceFile)) return node;
-            for (const child of node.getChildren(sourceFile)) {
-              const name = nameAtPosition(child);
-              if (name) return name;
-            }
-          }
-
-          const name = nameAtPosition(sourceFile);
+          const name = nameAtPosition(sourceFile, position);
           if (!name) return original;
 
           const checker = program.getTypeChecker();
@@ -458,7 +627,7 @@ function init({ typescript }) {
 
           const binding = marker ? resolveBinding(checker, name, marker[1], marker[2]) : undefined;
           const target = marker ? binding?.target : resolveEnumAlias(checker, name);
-          if (!target) return marker ? original : addJavaScriptSourceLink(original, fileName, position);
+          if (!target) return marker ? original : addJavaScriptHover(original, fileName, position);
 
           const root = getFirefoxRoot();
           if (!root) {
