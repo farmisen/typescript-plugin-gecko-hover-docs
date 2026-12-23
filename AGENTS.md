@@ -1,9 +1,9 @@
 # typescript-plugin-gecko-idl-docs Project Guide
 
-A TypeScript language-service (tsserver) plugin that adds XPIDL doc comments from a local
-Firefox checkout to the editor hover of XPCOM interfaces, methods, attributes and
-constants. It is a stopgap for developers working with Gecko, in Zed first, until
-Firefox's type generator emits the comments itself.
+A TypeScript language-service (tsserver) plugin that adds XPIDL docs and WebIDL
+availability to hovers using a local Firefox checkout. It is a stopgap for
+developers working with Gecko, in Zed first, until Firefox's type generator
+emits the documentation itself.
 
 ## Critical rules
 
@@ -56,8 +56,9 @@ brief's "Done when" list is the acceptance checklist.
   common Gecko source directories before building the full interface-to-file index.
   Build the indexes on demand and cache parsed files.
 - Never break a hover. Any error inside the override must fall back to the original quick
-  info, and every other language-service method passes through unchanged. A hover that
-  isn't XPCOM, or is WebIDL (`WEBIDL_...`), must come back exactly as tsserver returned it.
+  info, and every other language-service method passes through unchanged. Preserve
+  ordinary hovers and WebIDL hovers for which the local declaration supplies no
+  availability details.
 - Never write to stdout (`console.log`): tsserver speaks its protocol over stdio. Log with
   `info.project.projectService.logger.info(...)`.
 - Take the interface and member from the declaration's symbol and its parent, not by

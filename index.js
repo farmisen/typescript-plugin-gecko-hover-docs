@@ -1,9 +1,28 @@
 const { execFileSync } = require('node:child_process');
 const { env } = require('node:process');
+const { createWebIdlLookup } = require('./webidl');
 const { createIdlLookup, splitHoverDocumentation } = require('./xpidl');
 
 const IDL_MARKER = /<!--\s*binding_to\(idl,/;
 const XPIDL_MARKER = /<!--\s*binding_to\(idl,\s*(interface_name|method|attribute|const|class),\s*XPIDL_(\w+)\)\s*-->/;
+const WEBIDL_MARKER = /<!--\s*binding_to\(idl,\s*(class|method|attribute|const),\s*WEBIDL_(\w+)\)\s*-->/g;
+
+/** @param {import('./webidl').Availability} availability */
+function describeAvailability({ exposed, chromeOnly, secureContext, prefs }) {
+  const details = [];
+  if (exposed?.length) {
+    const globals = exposed.includes('*') ? 'all globals' : exposed.map((name) => `\`${name}\``).join(', ');
+    details.push(`Exposed on ${globals}${chromeOnly ? ' in privileged Firefox code' : ''}`);
+  } else if (chromeOnly) {
+    details.push('Available only to privileged Firefox code');
+  }
+  if (secureContext) details.push('Requires a secure context');
+  if (prefs.length) {
+    const names = prefs.map((pref) => `\`${pref}\``).join(', ');
+    details.push(`Requires Firefox ${prefs.length === 1 ? 'preference' : 'preferences'} ${names}`);
+  }
+  return details;
+}
 
 /** @param {import('typescript').JSDocTagInfo} tag */
 function getHoverTagKey({ name, text }) {
@@ -176,10 +195,8 @@ function init({ typescript }) {
   /**
    * @param {import('typescript').TypeChecker} checker
    * @param {import('typescript').Identifier | import('typescript').StringLiteralLike} name
-   * @param {string} kind
-   * @param {string} binding
    */
-  function resolveBinding(checker, name, kind, binding) {
+  function getBindingDeclarations(checker, name) {
     const symbol = getReferencedSymbol(checker, name);
     let declarations = symbol?.getDeclarations() ?? [];
     const bindingElement = declarations.find(typescript.isBindingElement);
@@ -199,8 +216,17 @@ function init({ typescript }) {
     } else if (typescript.isIdentifier(name) && typescript.isShorthandPropertyAssignment(name.parent)) {
       declarations = checker.getPropertySymbolOfDestructuringAssignment(name)?.getDeclarations() ?? declarations;
     }
+    return declarations;
+  }
 
-    for (const declaration of declarations) {
+  /**
+   * @param {import('typescript').TypeChecker} checker
+   * @param {import('typescript').Identifier | import('typescript').StringLiteralLike} name
+   * @param {string} kind
+   * @param {string} binding
+   */
+  function resolveBinding(checker, name, kind, binding) {
+    for (const declaration of getBindingDeclarations(checker, name)) {
       const target = getTarget(declaration, kind);
       if (target && [target.interfaceName, target.enumName, target.memberName].filter(Boolean).join('_') === binding) {
         const parameterNames = typescript.isMethodSignature(declaration)
@@ -208,6 +234,54 @@ function init({ typescript }) {
           : [];
         return { target, parameterNames };
       }
+    }
+  }
+
+  /**
+   * @param {import('typescript').Declaration} declaration
+   * @param {string} kind
+   * @param {string} binding
+   * @returns {import('./webidl').WebIdlTarget | undefined}
+   */
+  function getWebIdlTarget(declaration, kind, binding) {
+    if (!declaration.getSourceFile().isDeclarationFile) return;
+    if (kind === 'class') {
+      if ((typescript.isInterfaceDeclaration(declaration) || typescript.isVariableDeclaration(declaration) ||
+          typescript.isModuleDeclaration(declaration)) && typescript.isIdentifier(declaration.name) &&
+          declaration.name.text === binding) return { interfaceName: binding };
+      return;
+    }
+    if (kind === 'method') {
+      if (!typescript.isMethodSignature(declaration) && !typescript.isFunctionDeclaration(declaration)) return;
+    } else if (kind === 'attribute' || kind === 'const') {
+      if (!typescript.isPropertySignature(declaration) && !typescript.isVariableDeclaration(declaration)) return;
+    } else {
+      return;
+    }
+
+    const name = declaration.name;
+    if (!name || (!typescript.isIdentifier(name) && !typescript.isStringLiteralLike(name))) return;
+    const scope = typescript.isVariableDeclaration(declaration) ? declaration.parent.parent.parent : declaration.parent;
+    let interfaceName;
+    let isStatic = false;
+    if (typescript.isInterfaceDeclaration(scope)) {
+      interfaceName = scope.name.text;
+    } else if (typescript.isTypeLiteralNode(scope) && typescript.isVariableDeclaration(scope.parent) &&
+        typescript.isIdentifier(scope.parent.name)) {
+      // Gecko's TypeScript generator adds these helpers without a WebIDL declaration.
+      if (name.text === 'isInstance' && typescript.isPropertySignature(declaration) &&
+          declaration.type && typescript.isTypeReferenceNode(declaration.type) &&
+          typescript.isIdentifier(declaration.type.typeName) && declaration.type.typeName.text === 'IsInstance') return;
+      interfaceName = scope.parent.name.text;
+      isStatic = true;
+    } else if (typescript.isModuleBlock(scope) && typescript.isIdentifier(scope.parent.name)) {
+      interfaceName = scope.parent.name.text;
+    } else if (typescript.isSourceFile(scope) && binding.endsWith(`_${name.text}`)) {
+      // Global DOM declarations have no TypeScript owner. The symbol provides the member suffix.
+      interfaceName = binding.slice(0, -name.text.length - 1);
+    }
+    if (interfaceName && `${interfaceName}_${name.text}` === binding) {
+      return { interfaceName, member: { name: name.text, kind, isStatic } };
     }
   }
 
@@ -224,6 +298,8 @@ function init({ typescript }) {
         : undefined;
       /** @type {ReturnType<typeof createIdlLookup> | undefined} */
       let lookup;
+      /** @type {ReturnType<typeof createWebIdlLookup> | undefined} */
+      let webIdlLookup;
       /** @type {{ projectDirectory: string, linkedCheckout: string, sourceRoot?: string | null } | undefined} */
       let defaultCheckout;
 
@@ -259,7 +335,9 @@ function init({ typescript }) {
         try {
           const index = documentation.findIndex((part) => XPIDL_MARKER.test(part.text));
           const marker = documentation[index]?.text.match(XPIDL_MARKER);
-          if (!marker && (original.kind !== typescript.ScriptElementKind.typeElement ||
+          const webMarkers = marker ? [] : documentation.flatMap((part) => [...part.text.matchAll(WEBIDL_MARKER)]);
+          const webMarker = webMarkers[0];
+          if (!marker && !webMarker && (original.kind !== typescript.ScriptElementKind.typeElement ||
               documentation.some((part) => IDL_MARKER.test(part.text)))) return original;
 
           const program = service.getProgram();
@@ -284,6 +362,28 @@ function init({ typescript }) {
           if (!name) return original;
 
           const checker = program.getTypeChecker();
+          if (webMarker) {
+            if (webMarkers.some((match) => match[0] !== webMarker[0])) return original;
+            const declarations = getBindingDeclarations(checker, name);
+            const targets = declarations.map((declaration) => getWebIdlTarget(declaration, webMarker[1], webMarker[2]));
+            const target = targets[0];
+            if (!target || targets.some((item) => !item || item.member?.isStatic !== target.member?.isStatic)) return original;
+
+            const root = getFirefoxRoot();
+            if (!root) return original;
+            if (!webIdlLookup || webIdlLookup.root !== root) webIdlLookup = createWebIdlLookup(sys, root);
+            const availability = webIdlLookup.getAvailability(target);
+            if (!availability) return original;
+            const details = describeAvailability(availability);
+            if (!details.length) return original;
+            return {
+              ...original,
+              documentation: [...documentation, {
+                kind: 'text', text: `\n\n**WebIDL availability**\n\n- ${details.join('\n- ')}`,
+              }],
+            };
+          }
+
           const binding = marker ? resolveBinding(checker, name, marker[1], marker[2]) : undefined;
           const target = marker ? binding?.target : resolveEnumAlias(checker, name);
           if (!target) return original;
