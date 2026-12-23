@@ -424,7 +424,7 @@ function init({ typescript }) {
   return {
     create(info) {
       info.project.projectService.logger.info(
-        `[typescript-plugin-gecko-idl-docs] Activated with TypeScript ${typescript.version}`,
+        `[typescript-plugin-gecko-hover-docs] Activated with TypeScript ${typescript.version}`,
       );
       const service = info.languageService;
       const { sys } = typescript;

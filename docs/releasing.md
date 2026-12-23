@@ -8,7 +8,7 @@ the release commit.
 
 1. From **Actions → Release**, choose **Run workflow** on `main`.
 2. Choose `patch`, `minor`, or `major` and run it. From `0.0.0`, `minor` produces
-   `v0.1.0` and `typescript-plugin-gecko-idl-docs-0.1.0.tgz`.
+   `v0.1.0` and `typescript-plugin-gecko-hover-docs-0.1.0.tgz`.
 3. Check the run and the release asset. The workflow runs CI, bumps the npm
    manifest and lockfile, and verifies the tarball in a clean install. It stores
    the asset in a draft, pushes the version-only commit and tag together, and
