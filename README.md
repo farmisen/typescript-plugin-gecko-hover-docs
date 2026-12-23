@@ -1,24 +1,76 @@
-# TypeScript plugin for Gecko IDL documentation
+# Gecko Hover Docs
 
-[![CI](https://github.com/farmisen/typescript-plugin-gecko-idl-docs/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/farmisen/typescript-plugin-gecko-idl-docs/actions/workflows/ci.yml)
+[![CI](https://github.com/farmisen/typescript-plugin-gecko-hover-docs/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/farmisen/typescript-plugin-gecko-hover-docs/actions/workflows/ci.yml)
 
-This TypeScript language-service plugin adds XPIDL comments from a local Firefox
-checkout to XPCOM hovers in Zed and Visual Studio Code. **View XPIDL declaration
-on Searchfox** links to the declaring file's path in Searchfox's `firefox-main`
+Gecko Hover Docs is a TypeScript language-service plugin for browsing Firefox
+source in Zed and Visual Studio Code. It uses a local Firefox checkout to add
+XPIDL documentation, WebIDL availability, and JavaScript member descriptions to
+hovers. XPIDL hovers show parameter and return documentation in the editor's
+usual format. WebIDL hovers show the globals, secure-context requirements, and
+preference gates declared in Firefox's source. JavaScript hovers can describe
+undocumented members using the Firefox function that returned them.
+
+Searchfox links point to XPIDL and JavaScript declarations in the `firefox-main`
 tree. Paths from an older branch or a local patch may be absent from that tree.
-XPIDL parameter and return docs appear in the editor's usual hover format.
-WebIDL hovers show the globals, secure-context requirements, and preference
-gates declared in Firefox's source.
-JavaScript hovers also link to declarations that TypeScript resolves inside
-the local Firefox checkout. For returned objects, an undocumented member can
-show its description from the Firefox function that returned it.
 
 ## Get the npm tarball
 
-Download the `typescript-plugin-gecko-idl-docs-<version>.tgz` asset from
-[GitHub Releases](https://github.com/farmisen/typescript-plugin-gecko-idl-docs/releases)
+Download the `typescript-plugin-gecko-hover-docs-<version>.tgz` asset from
+[GitHub Releases](https://github.com/farmisen/typescript-plugin-gecko-hover-docs/releases)
 when a release is available. To try the current source, run `npm pack`
 from this repository and use the tarball it creates.
+
+## Upgrade an existing installation
+
+The package and TypeScript plugin ID are now `typescript-plugin-gecko-hover-docs`.
+If you used `typescript-plugin-gecko-idl-docs`, get a tarball with the new package
+name and update your editor's plugin registration.
+
+### Zed
+
+1. For a tarball install, set `plugin_dir` to the existing `location` in your
+   Zed plugin entry and install the new tarball there.
+
+   ```sh
+   plugin_dir="/absolute/path/from/zed/plugin/location"
+   npm install --prefix "$plugin_dir" --no-save --no-package-lock "/path/to/new-plugin.tgz"
+   ```
+
+   If you use a checkout symlink, create a symlink named
+   `typescript-plugin-gecko-hover-docs` under that directory's `node_modules`
+   pointing to the plugin checkout.
+2. In `vtsls.tsserver.globalPlugins`, replace the old plugin `name` with
+   `typescript-plugin-gecko-hover-docs`. Keep your `location` and Firefox SDK
+   settings.
+3. Run `editor: restart language server` from the command palette.
+
+### VS Code
+
+For a wrapper installed from a VSIX, [prepare a local extension](#prepare-a-local-extension)
+with the new tarball. Use your installed wrapper's `publisher` and `name` in the
+manifest, and set `version` higher than the installed version. For example, use
+`publisher: local`, `name: gecko-idl-docs-local`, and `version: 0.0.2` to upgrade
+`local.gecko-idl-docs-local` version `0.0.1`. [Package and install the VSIX](#install-the-vsix)
+to refresh VS Code's extension registration, then reload the window and verify
+the hover.
+
+For an Extension Development Host, [prepare a local extension](#prepare-a-local-extension)
+with the new tarball and [open a development window](#open-a-development-window).
+
+### Project-configured plugin
+
+If your project's `tsconfig.json` or `jsconfig.json` registers the plugin in
+`compilerOptions.plugins`, replace the old development dependency with the new
+tarball or checkout and update the project's lockfile. Change the plugin entry's
+`name` to `typescript-plugin-gecko-hover-docs` and keep any `firefoxPath` and
+`searchfoxRevision` options. Restart the language server and verify the hover.
+
+If you cloned this plugin's repository, update your `origin` remote to the
+new clone URL. For SSH, run this from the plugin checkout.
+
+```sh
+git remote set-url origin git@github.com:farmisen/typescript-plugin-gecko-hover-docs.git
+```
 
 ## Prepare Firefox
 
@@ -40,7 +92,7 @@ Install the tarball into a dedicated npm prefix. Replace `/path/to/plugin.tgz`
 with the path to your tarball, keeping the quotes.
 
 ```sh
-plugin_dir="$HOME/.local/share/gecko-idl-docs"
+plugin_dir="$HOME/.local/share/gecko-hover-docs"
 mkdir -p "$plugin_dir"
 npm install --prefix "$plugin_dir" --no-save --no-package-lock "/path/to/plugin.tgz"
 printf '%s\n' "$plugin_dir"
@@ -75,8 +127,8 @@ For `location`, use the absolute directory printed above. It should contain
           "tsserver": {
             "globalPlugins": [
               {
-                "name": "typescript-plugin-gecko-idl-docs",
-                "location": "/absolute/path/to/gecko-idl-docs",
+                "name": "typescript-plugin-gecko-hover-docs",
+                "location": "/absolute/path/to/gecko-hover-docs",
                 "enableForWorkspaceTypeScriptVersions": true
               }
             ]
@@ -91,28 +143,29 @@ For `location`, use the absolute directory printed above. It should contain
 ## Configure VS Code
 
 VS Code loads the npm plugin through a [local extension](https://code.visualstudio.com/api/references/contribution-points#contributestypescriptserverplugins).
-The steps below open
-an Extension Development Host with its own settings and extensions directory.
-The setup was verified in VS Code 1.145.2 with Firefox's TypeScript 6.0.3 SDK.
+The setup was verified in VS Code 1.151.1 with Firefox's TypeScript 6.0.3 SDK.
+
+### Prepare a local extension
 
 In a shell with `npm` and the [VS Code `code` command](https://code.visualstudio.com/docs/configure/command-line),
-replace the two paths below with your tarball and Firefox checkout paths.
+replace the path below with your tarball path. For a VSIX upgrade, also set the
+manifest's `name`, `publisher`, and `version` as described above.
 
 ```sh
 tarball="/absolute/path/to/plugin.tgz"
-firefox_dir="/absolute/path/to/firefox"
 vscode_dir=$(mktemp -d)
 
 cat > "$vscode_dir/package.json" <<'JSON'
 {
-  "name": "gecko-idl-docs-local",
+  "name": "gecko-hover-docs-local",
+  "displayName": "Gecko Hover Docs",
   "publisher": "local",
   "version": "0.0.0",
   "engines": { "vscode": "^1.100.0" },
   "contributes": {
     "typescriptServerPlugins": [
       {
-        "name": "typescript-plugin-gecko-idl-docs",
+        "name": "typescript-plugin-gecko-hover-docs",
         "enableForWorkspaceTypeScriptVersions": true
       }
     ]
@@ -120,13 +173,36 @@ cat > "$vscode_dir/package.json" <<'JSON'
 }
 JSON
 
-npm install --prefix "$vscode_dir" --ignore-scripts --no-package-lock --save-exact "$tarball" &&
-  code --new-window --user-data-dir "$vscode_dir/profile" \
-    --extensions-dir "$vscode_dir/extensions" \
-    --extensionDevelopmentPath="$vscode_dir" "$firefox_dir"
+npm install --prefix "$vscode_dir" --ignore-scripts --no-package-lock --save-exact "$tarball"
 ```
 
-In the development window, run **Preferences: Open User Settings (JSON)**.
+### Install the VSIX
+
+Package the wrapper in the same shell and install it in your regular VS Code
+profile. [Microsoft's VSIX packaging guide](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#packaging-extensions)
+
+```sh
+(cd "$vscode_dir" && npx --yes @vscode/vsce package --allow-missing-repository --out "$vscode_dir/gecko-hover-docs.vsix") &&
+  code --install-extension "$vscode_dir/gecko-hover-docs.vsix"
+```
+
+If VS Code is open, run **Developer: Reload Window** after installation.
+
+### Open a development window
+
+To use an Extension Development Host with separate settings and extensions,
+launch it in the same shell with your Firefox checkout path.
+
+```sh
+firefox_dir="/absolute/path/to/firefox"
+code --new-window --user-data-dir "$vscode_dir/profile" \
+  --extensions-dir "$vscode_dir/extensions" \
+  --extensionDevelopmentPath="$vscode_dir" "$firefox_dir"
+```
+
+### Select the Firefox TypeScript SDK
+
+In the VS Code window, run **Preferences: Open User Settings (JSON)**.
 Replace the example path with the Firefox checkout's TypeScript `lib` directory.
 These settings select Firefox's SDK and its `tsserver` language service.
 
@@ -154,7 +230,7 @@ Open one of these Firefox files and hover the indicated symbol. In Zed, run
 | `tools/@types/generated/lib.gecko.dom.d.ts` | `Notification.maxActions` | Requires `dom.webnotifications.actions.enabled`. |
 | `browser/components/customizableui/CustomizableUI.sys.mjs` | The `getWidget` method and the `this.forWindow` assignment in `WidgetGroupWrapper` | Searchfox links to the source file alongside TypeScript's existing hover content. |
 
-See the [developer smoke test](https://github.com/farmisen/typescript-plugin-gecko-idl-docs/blob/main/docs/xpidl-hover-docs-brief.md#zed-smoke-test)
+See the [developer smoke test](https://github.com/farmisen/typescript-plugin-gecko-hover-docs/blob/main/docs/xpidl-hover-docs-brief.md#zed-smoke-test)
 for logging and troubleshooting steps.
 
 ## Pin Searchfox links to a revision

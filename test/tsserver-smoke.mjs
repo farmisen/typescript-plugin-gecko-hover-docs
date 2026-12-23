@@ -8,7 +8,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
-const pluginName = 'typescript-plugin-gecko-idl-docs';
+const pluginName = 'typescript-plugin-gecko-hover-docs';
 const pluginRoot = fileURLToPath(new URL('..', import.meta.url));
 const firefoxRoot = path.resolve(process.argv[2] ?? path.join(pluginRoot, '../firefox'));
 const tsserver = path.join(firefoxRoot, 'node_modules/typescript/lib/tsserver.js');

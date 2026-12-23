@@ -1,10 +1,9 @@
-# typescript-plugin-gecko-idl-docs Project Guide
+# Gecko Hover Docs Project Guide
 
 A TypeScript language-service (tsserver) plugin that adds XPIDL docs, WebIDL
-availability, and JavaScript source links to hovers using a local Firefox
-checkout. It is a stopgap for
-developers working with Gecko, in Zed first, until Firefox's type generator
-emits the documentation itself.
+availability, JavaScript member descriptions, and Searchfox links to hovers
+using a local Firefox checkout. It is a stopgap for developers working with
+Gecko until Firefox's type generator emits the documentation itself.
 
 ## Critical rules
 
@@ -47,7 +46,7 @@ in Zed: the file in Firefox, the symbol to hover, and the expected text.
 
 ## Tracker & status
 
-GitHub Issues on `farmisen/typescript-plugin-gecko-idl-docs` (`gh issue list`). The
+GitHub Issues on `farmisen/typescript-plugin-gecko-hover-docs` (`gh issue list`). The
 brief's "Done when" list is the acceptance checklist.
 
 ## Plugin gotchas

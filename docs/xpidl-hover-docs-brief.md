@@ -129,7 +129,7 @@ From this plugin repository, create a dedicated probe directory. The
 ```sh
 probe_dir=$(mktemp -d)
 mkdir "$probe_dir/node_modules"
-ln -s "$PWD" "$probe_dir/node_modules/typescript-plugin-gecko-idl-docs"
+ln -s "$PWD" "$probe_dir/node_modules/typescript-plugin-gecko-hover-docs"
 printf '%s\n' "$probe_dir"
 ```
 
@@ -148,7 +148,7 @@ In Zed's user settings, merge these keys into the existing settings and set
           "tsserver": {
             "globalPlugins": [
               {
-                "name": "typescript-plugin-gecko-idl-docs",
+                "name": "typescript-plugin-gecko-hover-docs",
                 "location": "/absolute/path/to/probe-directory",
                 "enableForWorkspaceTypeScriptVersions": true
               }
@@ -174,7 +174,7 @@ In that log, verify that `Arguments:` points to the Firefox SDK's `tsserver.js`
 and omits `--serverMode partialSemantic`. Look for this entry in the same log.
 
 ```text
-[typescript-plugin-gecko-idl-docs] Activated with TypeScript 6.0.3
+[typescript-plugin-gecko-hover-docs] Activated with TypeScript 6.0.3
 ```
 
 The hover should show `nsIXULAppInfo.version: string` and “The version of the XUL
