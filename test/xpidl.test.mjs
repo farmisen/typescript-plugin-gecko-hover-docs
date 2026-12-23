@@ -404,6 +404,27 @@ test('pins matching declarations to the indexed revision and falls back when the
   assert.equal(ts.displayPartsToString(unavailable.documentation), withSourceLink('Locally edited description.'));
 });
 
+test('preserves the generated WebIDL isInstance hover without probing IDL files', (t) => {
+  const typeSource = `${generated}
+declare const WebThing: {
+  /** <!-- binding_to(idl, attribute, WEBIDL_WebThing_isInstance) --> */
+  isInstance: IsInstance<WebThing>;
+};
+type IsInstance<T> = (value: unknown) => value is T;
+`;
+  const { types, service, plugin, hover } = fixture(t, { typeSource });
+  let probes = 0;
+  const wrapped = plugin({}, {
+    ...ts.sys,
+    readFile(file) { probes++; return ts.sys.readFile(file); },
+    readDirectory(...args) { probes++; return ts.sys.readDirectory(...args); },
+  });
+  const original = hover(service, 'isInstance: IsInstance', 'isInstance', types);
+  assert.match(ts.displayPartsToString(original.documentation), /WEBIDL_WebThing_isInstance/);
+  assert.deepEqual(hover(wrapped, 'isInstance: IsInstance', 'isInstance', types), original);
+  assert.equal(probes, 0);
+});
+
 test('falls back for missing declarations, WebIDL, JavaScript, missing paths and lookup errors', (t) => {
   const { checkout, service, plugin, hover } = fixture(t);
   writeIdl(checkout, idl.replace('attribute long no_docs;', ''));

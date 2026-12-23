@@ -22,7 +22,8 @@ first. This is the stopgap until then.
 A TypeScript language-service plugin that adds the IDL doc comment to the hover
 of any XPCOM interface, method, attribute or constant. It should work in Zed
 first and in any editor whose TypeScript server loads plugins (VS Code
-included). It must preserve TypeScript diagnostics.
+included). WebIDL hovers also show availability from the local Firefox
+checkout. The plugin must preserve TypeScript diagnostics.
 
 ## How it works
 
@@ -56,6 +57,16 @@ returns a proxy of `info.languageService` that overrides
    is configured and local Git confirms the file matches it, link to the
    declaration line in that revision. Unverified files use a file-level link
    to `firefox-main`, where the path may differ across revisions.
+
+For a generated `WEBIDL_` hover, match the interface and member to an actual
+declaration under `dom/webidl` or `dom/chrome-webidl`. Read `Exposed`,
+`SecureContext`, `Pref`, and `ChromeOnly` from the member and its enclosing
+declarations. Qualify `ChromeOnly` exposure as privileged Firefox code.
+Only show shared restrictions when the hover represents multiple overloads.
+Append the resolved availability to the existing hover. Missing declarations
+and declarations without availability details keep their original hover.
+Skip generated `isInstance` helpers before looking up a source declaration.
+For other filename misses, index declaration headers and parse the matching files.
 
 `init` hands over the editor's own `typescript`, so the plugin needs no
 runtime dependency of its own. The optional `firefoxPath` plugin setting
@@ -165,6 +176,12 @@ Hover `hostPath` in the `nsIFile` declaration in
 `tools/@types/generated/lib.gecko.xpcom.d.ts`. Its `@returns` entry
 describes when the returned promise resolves or rejects.
 
+In `tools/@types/generated/lib.gecko.dom.d.ts`, hover `readText` in the
+`Clipboard` interface to see `Window` and the secure-context requirement.
+Hover `maxActions` in the static `Notification` declaration to see the
+`dom.webnotifications.actions.enabled` preference. Hover `generateQI` in
+`ChromeUtils` to see that it is exposed on `Window` in privileged Firefox code.
+
 ### End-to-end verification
 
 With a Firefox Git checkout and its TypeScript SDK installed, run these
@@ -178,8 +195,8 @@ node test/tsserver-smoke.mjs ../firefox
 ```
 
 The smoke test launches Firefox's tsserver with the plugin disabled and then
-enabled. It checks the XPIDL docs and Searchfox links, hover signatures and
-ranges, WebIDL and ordinary JavaScript hovers, and TypeScript diagnostics.
+enabled. It checks XPIDL docs and Searchfox links, WebIDL availability,
+hover signatures and ranges, ordinary JavaScript hovers, and TypeScript diagnostics.
 Additional cases use an in-memory buffer. The script uses a temporary plugin
 probe directory and checks that Firefox's revision, local changes, and
 non-ignored untracked files stay the same during the test.
@@ -191,9 +208,7 @@ the same server and its caches.
 
 ## Out of scope
 
-- WebIDL members (`binding_to(idl, attribute, WEBIDL_...)`) come from another
-  generator, `build_dom.js`, and their `.webidl` comments are sparse. Leave them
-  for later.
+- Importing prose from WebIDL comments.
 - Go-to-definition into the `.idl`.
 - Any change under `.firefox/`.
 
@@ -207,5 +222,8 @@ the same server and its caches.
   their IDL comments. Resolved declarations show a Searchfox link even when
   the declaration has no comment. With an indexed revision configured, a local
   file matching that revision links directly to the declaration line.
+- `Clipboard.readText()` shows its `Window` and secure-context requirements.
+  `Notification.maxActions` shows its Firefox preference. A generated WebIDL
+  symbol with no matching source declaration keeps its original hover.
 - TypeScript diagnostics report the same results with the plugin enabled and disabled.
 - A non-XPCOM hover, such as `providerName` in `AddonManager.sys.mjs`, is unchanged.

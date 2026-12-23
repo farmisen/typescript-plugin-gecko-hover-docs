@@ -72,7 +72,21 @@ const cases = [
     file: manager, snippet: 'Ci.nsIEventTarget.DISPATCH_AT_END', symbol: 'DISPATCH_AT_END',
     before: 'XPIDL_nsIEventTarget_DispatchFlags_DISPATCH_AT_END', after: ['the dispatch is occurring from a running event'],
   },
-  { file: manager, snippet: 'document.title;', symbol: 'title', before: 'WEBIDL_Document_title' },
+  {
+    file: manager, snippet: 'navigator.clipboard.readText();', symbol: 'readText', before: 'WEBIDL_Clipboard_readText',
+    availability: ['Exposed on `Window`', 'Requires a secure context'],
+  },
+  {
+    file: manager, snippet: 'Notification.maxActions;', symbol: 'maxActions', before: 'WEBIDL_Notification_maxActions',
+    availability: ['Requires Firefox preference `dom.webnotifications.actions.enabled`'],
+  },
+  {
+    file: manager, snippet: 'void ChromeUtils.generateQI([]);', symbol: 'generateQI', before: 'WEBIDL_ChromeUtils_generateQI',
+    availability: ['Exposed on `Window` in privileged Firefox code'],
+  },
+  {
+    file: manager, snippet: 'Clipboard.isInstance(', symbol: 'isInstance', before: 'WEBIDL_Clipboard_isInstance',
+  },
   {
     file: manager, snippet: 'Ci.nsIDocShell.APP_TYPE_UNKNOWN', symbol: 'APP_TYPE_UNKNOWN',
     before: 'XPIDL_nsIDocShell_AppType_APP_TYPE_UNKNOWN',
@@ -143,7 +157,10 @@ let xpidlSmokeAppInfo;
 let xpidlSmokeFlags;
 Ci.nsIAboutModule.ALLOW_SCRIPT;
 Ci.nsIEventTarget.DISPATCH_AT_END;
-document.title;
+navigator.clipboard.readText();
+Notification.maxActions;
+void ChromeUtils.generateQI([]);
+Clipboard.isInstance(navigator.clipboard);
 Ci.nsIDocShell.APP_TYPE_UNKNOWN;
 /** @param {nsIFile} file */
 function xpidlSmokeHostPath(file) {
@@ -246,14 +263,21 @@ try {
   await assertCheckoutUnchanged(snapshot, 'plugin-enabled');
 
   for (const item of cases) {
-    const { symbol, before, after, source, tags } = item;
+    const { symbol, before, after, source, tags, availability } = item;
     const original = baseline.responses.get(item);
     const current = enabled.responses.get(item);
     const originalDoc = docText(original.documentation);
     if (before) assert.ok(originalDoc.includes(before), `Expected ${before} in baseline hover for ${symbol}`);
     else assert.equal(originalDoc, '', `Expected an empty baseline hover for ${symbol}`);
 
-    if (after || source) {
+    if (availability) {
+      const currentDoc = docText(current.documentation);
+      assert.ok(currentDoc.startsWith(originalDoc), `Existing WebIDL documentation changed for ${symbol}`);
+      for (const detail of availability) {
+        assert.ok(currentDoc.includes(`- ${detail}`), `Missing ${detail} for ${symbol}`);
+      }
+      assert.deepEqual({ ...current, documentation: original.documentation }, original, symbol);
+    } else if (after || source) {
       const currentDoc = docText(current.documentation);
       for (const expected of after ?? []) {
         assert.ok(currentDoc.includes(expected), `Missing ${expected} in hover for ${symbol}`);
@@ -285,7 +309,7 @@ try {
     } else {
       assert.deepEqual(current, original, symbol);
     }
-    const result = [after && 'IDL docs', source && 'Searchfox link'].filter(Boolean).join(' and ');
+    const result = [after && 'IDL docs', source && 'Searchfox link', availability && 'WebIDL availability'].filter(Boolean).join(' and ');
     console.log(`${symbol}: ${result ? `${result} with signature and range preserved` : 'identical quick info'}`);
   }
 
