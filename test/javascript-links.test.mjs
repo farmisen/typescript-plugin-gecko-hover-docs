@@ -144,6 +144,7 @@ function returnedMemberFixture(t, firefoxSource, callerSource) {
   writeFileSync(file, callerSource);
   const service = ts.createLanguageService({
     ...ts.sys,
+    useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
     getCurrentDirectory: () => caller,
     getCompilationSettings: () => ({ allowJs: true, module: ts.ModuleKind.NodeNext }),
     getDefaultLibFileName: ts.getDefaultLibFilePath,
