@@ -77,6 +77,13 @@ JSDoc when the definitions resolve to one JavaScript source file. Use a
 declaration line when the definition position is unambiguous and the editor's
 source snapshot matches the configured revision.
 
+For an undocumented member of a returned JavaScript object, use the resolved
+Firefox call. Follow direct calls and local `const` aliases, and confirm that
+the selected member comes from the call's return type. If the function's
+JSDoc has one matching list entry outside a fenced example, such as
+`- forWindow(w): description`, show that entry on the member hover. Preserve
+its paragraphs and inline JSDoc links. Keep the member's own JSDoc when it has any.
+
 `init` hands over the editor's own `typescript`, so the plugin needs no
 runtime dependency of its own. The optional `firefoxPath` plugin setting
 accepts an absolute path or a path relative to the project folder. With the
@@ -197,6 +204,21 @@ in the `getWidget(aWidgetId)` method and `forWindow` on the left side of the
 **View JavaScript declaration on Searchfox** and link to `CustomizableUI.sys.mjs`.
 The `getWidget` hover also shows its existing JSDoc.
 
+To check a member of the returned widget in Zed, append this snippet to an
+unsaved buffer for `toolkit/mozapps/extensions/AddonManager.sys.mjs`.
+
+```js
+const { CustomizableUI: propDocUI } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/customizableui/CustomizableUI.sys.mjs"
+);
+const propDocWidget = propDocUI.getWidget("downloads-button");
+propDocWidget?.forWindow(window);
+```
+
+Hover `forWindow`. It should show the method signature, the description about
+obtaining a single-window wrapper, and the Searchfox declaration link. Discard
+the buffer changes after the check.
+
 ### End-to-end verification
 
 With a Firefox Git checkout and its TypeScript SDK installed, run these
@@ -211,7 +233,8 @@ node test/tsserver-smoke.mjs ../firefox
 
 The smoke test launches Firefox's tsserver with the plugin disabled and then
 enabled. It checks XPIDL docs, WebIDL availability, Searchfox links for XPIDL
-and JavaScript, hover signatures and ranges, and TypeScript diagnostics.
+and JavaScript, docs for returned members, hover signatures and ranges, and
+TypeScript diagnostics.
 Additional cases use an in-memory buffer. The script uses a temporary plugin
 probe directory and checks that Firefox's revision, local changes, and
 non-ignored untracked files stay the same during the test.
@@ -244,3 +267,5 @@ the same server and its caches.
 - JavaScript hovers resolving to Firefox source gain a Searchfox link while
   keeping TypeScript's original signature and documentation. Declarations in
   the calling project outside Firefox keep their original hover.
+- Hovering `forWindow` on a value returned by `CustomizableUI.getWidget()`
+  shows the single-window wrapper description and the original signature.

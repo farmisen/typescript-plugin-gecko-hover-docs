@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import ts from 'typescript';
@@ -494,7 +494,7 @@ test('a .firefox link added during the session overrides a detected ancestor', (
   symlinkSync(checkout, link, 'junction');
   assert.equal(ts.displayPartsToString(hover(wrapped, snippet, symbol).documentation), withSourceLink('Attribute description.'));
 
-  rmSync(link);
+  unlinkSync(link);
   assert.equal(ts.displayPartsToString(hover(wrapped, snippet, symbol).documentation), withSourceLink('Firefox checkout description.'));
 });
 

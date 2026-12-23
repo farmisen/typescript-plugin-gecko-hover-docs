@@ -136,3 +136,197 @@ test('pins a verified JavaScript line and falls back when the source snapshot ch
   setSource(contents.replace('Find a widget.', 'Find the current widget.'));
   assert.deepEqual(hover(), withLink(original, `source/${sourcePath}`));
 });
+
+function returnedMemberFixture(t, firefoxSource, callerSource) {
+  const { firefox, caller } = fixture(t);
+  const file = path.join(caller, 'consumer.mjs');
+  writeFileSync(path.join(firefox, sourcePath), firefoxSource);
+  writeFileSync(file, callerSource);
+  const service = ts.createLanguageService({
+    ...ts.sys,
+    useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
+    getCurrentDirectory: () => caller,
+    getCompilationSettings: () => ({ allowJs: true, module: ts.ModuleKind.NodeNext }),
+    getDefaultLibFileName: ts.getDefaultLibFilePath,
+    getScriptFileNames: () => [file],
+    getScriptVersion: () => '0',
+    getScriptSnapshot(fileName) {
+      const text = ts.sys.readFile(fileName);
+      return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text);
+    },
+  });
+  t.onTestFinished(() => service.dispose());
+  const wrapped = init({ typescript: ts }).create({
+    languageService: service,
+    config: {},
+    project: { getCurrentDirectory: () => caller, projectService: { logger: { info() {} } } },
+  });
+  const link = `[View JavaScript declaration on Searchfox](<https://searchfox.org/firefox-main/source/${sourcePath}>)`;
+  return {
+    link,
+    hover(snippet, member) {
+      const start = callerSource.indexOf(snippet);
+      assert.ok(start >= 0, snippet);
+      const position = start + snippet.indexOf(member);
+      const baseline = service.getQuickInfoAtPosition(file, position);
+      const enhanced = wrapped.getQuickInfoAtPosition(file, position);
+      assert.ok(baseline, snippet);
+      assert.ok(enhanced, snippet);
+      assert.deepEqual({ ...enhanced, documentation: baseline.documentation }, baseline, snippet);
+      return { baseline, enhanced };
+    },
+  };
+}
+
+test('uses the resolved Firefox call to document only the matching returned member', (t) => {
+  const firefoxSource = `
+/**
+ * Get a widget with these members:
+ * - forWindow(win): Obtain a wrapper
+ *   for a single window.
+ * - titled: The parent description.
+ * - duplicate: One description.
+ * - duplicate: Another description.
+ * - legacy: Use the newer member.
+ * @returns A wrapper, including:
+ * - count: The number of windows.
+ */
+export function getWidget() {
+  return {
+    forWindow(win) { return win; },
+    /** The member's own documentation. */
+    titled: true,
+    duplicate: true,
+    /** @deprecated Use forWindow instead. */
+    legacy: true,
+    count: 1,
+    unlisted: true,
+  };
+}
+`;
+  const callerSource = `
+import { getWidget } from '../firefox/browser/widgets.sys.mjs';
+const widget = getWidget();
+const alias = widget;
+alias?.forWindow(0);
+(getWidget()).forWindow(1);
+widget.titled;
+widget.duplicate;
+widget.legacy;
+widget["count"];
+widget.unlisted;
+/**
+ * Return a widget from the calling project.
+ * - forWindow(win): A description outside Firefox.
+ */
+function localWidget() { return getWidget(); }
+localWidget().forWindow(2);
+const ambiguous = Math.random() ? widget : localWidget();
+ambiguous.forWindow(3);
+let mutable = getWidget();
+mutable = localWidget();
+mutable.forWindow(4);
+/** @type {typeof getWidget} */
+const typedLocalWidget = localWidget;
+typedLocalWidget().forWindow(5);
+const chooseWidget = Math.random() ? getWidget : localWidget;
+chooseWidget().forWindow(6);
+const getFirefoxWidget = getWidget;
+getFirefoxWidget().forWindow(7);
+`;
+  const { hover, link } = returnedMemberFixture(t, firefoxSource, callerSource);
+  for (const [snippet, member, prose] of [
+    ['alias?.forWindow(0)', 'forWindow', 'Obtain a wrapper\nfor a single window.'],
+    ['(getWidget()).forWindow(1)', 'forWindow', 'Obtain a wrapper\nfor a single window.'],
+    ['widget.titled', 'titled', "The member's own documentation."],
+    ['widget.duplicate', 'duplicate', ''],
+    ['widget.legacy', 'legacy', ''],
+    ['widget["count"]', 'count', 'The number of windows.'],
+    ['widget.unlisted', 'unlisted', ''],
+    ['localWidget().forWindow(2)', 'forWindow', ''],
+    ['ambiguous.forWindow(3)', 'forWindow', ''],
+    ['mutable.forWindow(4)', 'forWindow', ''],
+    ['typedLocalWidget().forWindow(5)', 'forWindow', ''],
+    ['chooseWidget().forWindow(6)', 'forWindow', ''],
+    ['getFirefoxWidget().forWindow(7)', 'forWindow', 'Obtain a wrapper\nfor a single window.'],
+  ]) {
+    const { enhanced } = hover(snippet, member);
+    assert.equal(ts.displayPartsToString(enhanced.documentation), [prose, link].filter(Boolean).join('\n\n'), snippet);
+  }
+});
+
+test('checks a factory method against the receiver value when an annotation supplies its type', (t) => {
+  const { hover, link } = returnedMemberFixture(t, `
+export class Widget { forWindow(win) { return win; } }
+export const ui = {
+  /**
+   * - forWindow(win): Firefox factory documentation.
+   */
+  getWidget() { return new Widget(); },
+};
+`, `
+import { ui, Widget } from '../firefox/browser/widgets.sys.mjs';
+const firefoxUI = ui;
+/** @type {typeof ui} */
+const localUI = { ...ui, getWidget() { return new Widget(); } };
+firefoxUI.getWidget().forWindow(1);
+localUI.getWidget().forWindow(2);
+localUI["getWidget"]().forWindow(3);
+`);
+  const { enhanced } = hover('firefoxUI.getWidget().forWindow(1)', 'forWindow');
+  assert.equal(ts.displayPartsToString(enhanced.documentation), `Firefox factory documentation.\n\n${link}`);
+  for (const call of ['localUI.getWidget().forWindow(2)', 'localUI["getWidget"]().forWindow(3)']) {
+    assert.equal(ts.displayPartsToString(hover(call, 'forWindow').enhanced.documentation), link, call);
+  }
+});
+
+test('reads named Markdown list items outside fences and keeps their continuation paragraphs', (t) => {
+  const { hover, link } = returnedMemberFixture(t, `
+class Widget { forWindow(win) { return win; } }
+/**
+ * ~~~md
+ * - forWindow(win): An unrelated example.
+ * ~~~
+ * - forWindow(win): Obtain a single-window wrapper.
+ *
+ *   Throws if the window is closed.
+ *  - sibling: A different entry.
+ */
+export function documented() { return new Widget(); }
+/**
+ * \`\`\`md
+ * - forWindow(win): An unrelated example.
+ * \`\`\`
+ */
+export function exampleOnly() { return new Widget(); }
+`, `
+import { documented, exampleOnly } from '../firefox/browser/widgets.sys.mjs';
+documented().forWindow(1);
+exampleOnly().forWindow(2);
+`);
+  const { enhanced } = hover('documented().forWindow(1)', 'forWindow');
+  assert.equal(ts.displayPartsToString(enhanced.documentation),
+    `Obtain a single-window wrapper.\n\nThrows if the window is closed.\n\n${link}`);
+  assert.equal(ts.displayPartsToString(hover('exampleOnly().forWindow(2)', 'forWindow').enhanced.documentation), link);
+});
+
+test('keeps TypeScript display parts and their targets for inline JSDoc links', (t) => {
+  const { hover, link } = returnedMemberFixture(t, `
+export class Widget { forWindow(win) { return win; } }
+/**
+ * - forWindow(win): See {@link Widget | the wrapper class} for details.
+ */
+export function getWidget() { return new Widget(); }
+`, `
+import { getWidget } from '../firefox/browser/widgets.sys.mjs';
+getWidget().forWindow(1);
+`);
+  const call = 'getWidget().forWindow(1)';
+  const { baseline } = hover(call, 'getWidget');
+  const nativeLink = baseline.documentation.filter(({ kind }) => kind.startsWith('link'));
+  assert.ok(nativeLink.some((part) => part.kind === 'linkName' && part.target));
+  const { enhanced } = hover(call, 'forWindow');
+  assert.deepEqual(enhanced.documentation.filter(({ kind }) => kind.startsWith('link')), nativeLink);
+  assert.match(ts.displayPartsToString(enhanced.documentation), /for details\./);
+  assert.ok(ts.displayPartsToString(enhanced.documentation).endsWith(link));
+});

@@ -10,7 +10,8 @@ XPIDL parameter and return docs appear in the editor's usual hover format.
 WebIDL hovers show the globals, secure-context requirements, and preference
 gates declared in Firefox's source.
 JavaScript hovers also link to declarations that TypeScript resolves inside
-the local Firefox checkout.
+the local Firefox checkout. For returned objects, an undocumented member can
+show its description from the Firefox function that returned it.
 
 ## Get the npm tarball
 
