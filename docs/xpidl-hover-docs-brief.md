@@ -22,8 +22,9 @@ first. This is the stopgap until then.
 A TypeScript language-service plugin that adds the IDL doc comment to the hover
 of any XPCOM interface, method, attribute or constant. It should work in Zed
 first and in any editor whose TypeScript server loads plugins (VS Code
-included). WebIDL hovers also show availability from the local Firefox
-checkout. The plugin must preserve TypeScript diagnostics.
+included). WebIDL hovers show availability and JavaScript hovers link to
+declarations in the local Firefox checkout. The plugin must preserve TypeScript
+diagnostics.
 
 ## How it works
 
@@ -67,6 +68,14 @@ Append the resolved availability to the existing hover. Missing declarations
 and declarations without availability details keep their original hover.
 Skip generated `isInstance` helpers before looking up a source declaration.
 For other filename misses, index declaration headers and parse the matching files.
+
+For a JavaScript hover, use TypeScript's definition lookup. Check that the
+declaring files exist on disk and resolve symlinks before checking whether they
+are under the Firefox checkout. Skip build output such as top-level `obj*`
+directories. Append a Searchfox link alongside the existing signature and
+JSDoc when the definitions resolve to one JavaScript source file. Use a
+declaration line when the definition position is unambiguous and the editor's
+source snapshot matches the configured revision.
 
 `init` hands over the editor's own `typescript`, so the plugin needs no
 runtime dependency of its own. The optional `firefoxPath` plugin setting
@@ -182,6 +191,12 @@ Hover `maxActions` in the static `Notification` declaration to see the
 `dom.webnotifications.actions.enabled` preference. Hover `generateQI` in
 `ChromeUtils` to see that it is exposed on `Window` in privileged Firefox code.
 
+In `browser/components/customizableui/CustomizableUI.sys.mjs`, hover `getWidget`
+in the `getWidget(aWidgetId)` method and `forWindow` on the left side of the
+`this.forWindow` assignment in `WidgetGroupWrapper`. Both hovers should show
+**View JavaScript declaration on Searchfox** and link to `CustomizableUI.sys.mjs`.
+The `getWidget` hover also shows its existing JSDoc.
+
 ### End-to-end verification
 
 With a Firefox Git checkout and its TypeScript SDK installed, run these
@@ -195,14 +210,14 @@ node test/tsserver-smoke.mjs ../firefox
 ```
 
 The smoke test launches Firefox's tsserver with the plugin disabled and then
-enabled. It checks XPIDL docs and Searchfox links, WebIDL availability,
-hover signatures and ranges, ordinary JavaScript hovers, and TypeScript diagnostics.
+enabled. It checks XPIDL docs, WebIDL availability, Searchfox links for XPIDL
+and JavaScript, hover signatures and ranges, and TypeScript diagnostics.
 Additional cases use an in-memory buffer. The script uses a temporary plugin
 probe directory and checks that Firefox's revision, local changes, and
 non-ignored untracked files stay the same during the test.
 
-The timing is the `registerChrome` quick-info round trip after an ordinary
-JavaScript hover warms the TypeScript project. The first eligible request can
+The timing is the `registerChrome` quick-info round trip after a JavaScript hover
+warms the TypeScript project. The first eligible request can
 include TypeScript work and the initial IDL lookup. Five immediate repeats use
 the same server and its caches.
 
@@ -226,4 +241,6 @@ the same server and its caches.
   `Notification.maxActions` shows its Firefox preference. A generated WebIDL
   symbol with no matching source declaration keeps its original hover.
 - TypeScript diagnostics report the same results with the plugin enabled and disabled.
-- A non-XPCOM hover, such as `providerName` in `AddonManager.sys.mjs`, is unchanged.
+- JavaScript hovers resolving to Firefox source gain a Searchfox link while
+  keeping TypeScript's original signature and documentation. Declarations in
+  the calling project outside Firefox keep their original hover.

@@ -28,7 +28,9 @@ const registerChrome = {
 };
 const providerName = {
   file: manager, snippet: 'function providerName(', symbol: 'providerName', before: '',
+  javascriptSource: manager,
 };
+const customizableUI = 'browser/components/customizableui/CustomizableUI.sys.mjs';
 const cases = [
   registerChrome,
   {
@@ -86,6 +88,14 @@ const cases = [
   },
   {
     file: manager, snippet: 'Clipboard.isInstance(', symbol: 'isInstance', before: 'WEBIDL_Clipboard_isInstance',
+  },
+  {
+    file: manager, snippet: 'sourceLinkUi.getWidget(', symbol: 'getWidget',
+    before: 'Get a wrapper object with information about the widget.', javascriptSource: customizableUI,
+  },
+  {
+    file: manager, snippet: 'sourceLinkWidget?.forWindow(', symbol: 'forWindow', before: '',
+    javascriptSource: customizableUI,
   },
   {
     file: manager, snippet: 'Ci.nsIDocShell.APP_TYPE_UNKNOWN', symbol: 'APP_TYPE_UNKNOWN',
@@ -161,6 +171,9 @@ navigator.clipboard.readText();
 Notification.maxActions;
 void ChromeUtils.generateQI([]);
 Clipboard.isInstance(navigator.clipboard);
+const sourceLinkUi = ChromeUtils.importESModule("moz-src:///${customizableUI}").CustomizableUI;
+const sourceLinkWidget = sourceLinkUi.getWidget("smoke-widget");
+sourceLinkWidget?.forWindow(window);
 Ci.nsIDocShell.APP_TYPE_UNKNOWN;
 /** @param {nsIFile} file */
 function xpidlSmokeHostPath(file) {
@@ -218,7 +231,7 @@ async function runSmokeTest(pluginArgs) {
     await request('updateOpen', {
       openFiles: [...files].map(([file, fileContent]) => ({ file: path.join(firefoxRoot, file), fileContent })),
     });
-    // Warm the TypeScript project without triggering an XPIDL lookup.
+    // Warm the TypeScript project without triggering an IDL lookup.
     const ordinaryHover = await request('quickinfo', quickInfoLocation(providerName));
 
     const location = quickInfoLocation(registerChrome);
@@ -263,14 +276,18 @@ try {
   await assertCheckoutUnchanged(snapshot, 'plugin-enabled');
 
   for (const item of cases) {
-    const { symbol, before, after, source, tags, availability } = item;
+    const { symbol, before, after, source, tags, availability, javascriptSource } = item;
     const original = baseline.responses.get(item);
     const current = enabled.responses.get(item);
     const originalDoc = docText(original.documentation);
     if (before) assert.ok(originalDoc.includes(before), `Expected ${before} in baseline hover for ${symbol}`);
     else assert.equal(originalDoc, '', `Expected an empty baseline hover for ${symbol}`);
 
-    if (availability) {
+    if (javascriptSource) {
+      const link = `[View JavaScript declaration on Searchfox](<https://searchfox.org/firefox-main/source/${javascriptSource}>)`;
+      assert.equal(docText(current.documentation), originalDoc ? `${originalDoc}\n\n${link}` : link, symbol);
+      assert.deepEqual({ ...current, documentation: original.documentation }, original, symbol);
+    } else if (availability) {
       const currentDoc = docText(current.documentation);
       assert.ok(currentDoc.startsWith(originalDoc), `Existing WebIDL documentation changed for ${symbol}`);
       for (const detail of availability) {
@@ -309,7 +326,8 @@ try {
     } else {
       assert.deepEqual(current, original, symbol);
     }
-    const result = [after && 'IDL docs', source && 'Searchfox link', availability && 'WebIDL availability'].filter(Boolean).join(' and ');
+    const result = [after && 'IDL docs', (source || javascriptSource) && 'Searchfox link', availability && 'WebIDL availability']
+      .filter(Boolean).join(' and ');
     console.log(`${symbol}: ${result ? `${result} with signature and range preserved` : 'identical quick info'}`);
   }
 

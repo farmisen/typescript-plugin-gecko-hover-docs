@@ -9,6 +9,8 @@ tree. Paths from an older branch or a local patch may be absent from that tree.
 XPIDL parameter and return docs appear in the editor's usual hover format.
 WebIDL hovers show the globals, secure-context requirements, and preference
 gates declared in Firefox's source.
+JavaScript hovers also link to declarations that TypeScript resolves inside
+the local Firefox checkout.
 
 ## Get the npm tarball
 
@@ -149,6 +151,7 @@ Open one of these Firefox files and hover the indicated symbol. In Zed, run
 | `tools/@types/generated/lib.gecko.xpcom.d.ts` | `nsIFile.hostPath` | Return docs describing when the promise resolves or rejects. |
 | `tools/@types/generated/lib.gecko.dom.d.ts` | `Clipboard.readText` | Exposed on `Window` and requires a secure context. |
 | `tools/@types/generated/lib.gecko.dom.d.ts` | `Notification.maxActions` | Requires `dom.webnotifications.actions.enabled`. |
+| `browser/components/customizableui/CustomizableUI.sys.mjs` | The `getWidget` method and the `this.forWindow` assignment in `WidgetGroupWrapper` | Searchfox links to the source file alongside TypeScript's existing hover content. |
 
 See the [developer smoke test](https://github.com/farmisen/typescript-plugin-gecko-idl-docs/blob/main/docs/xpidl-hover-docs-brief.md#zed-smoke-test)
 for logging and troubleshooting steps.
@@ -162,7 +165,7 @@ the TypeScript server. For a plugin configured in a `tsconfig.json` or
 settings are optional and unset by default.
 
 A link jumps to the declaration line when the commit is available in local Git
-and the declaring file matches that revision. Verification requires Git with
+and the declaring source matches that revision. Verification requires Git with
 `--no-lazy-fetch` support. When verification is unavailable, the hover links to
 the file in Searchfox's current index. Restart the server after fetching a
 missing revision to clear the lookup cache.
