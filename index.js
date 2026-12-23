@@ -6,6 +6,7 @@ const { createIdlLookup, splitHoverDocumentation } = require('./xpidl');
 const IDL_MARKER = /<!--\s*binding_to\(idl,/;
 const XPIDL_MARKER = /<!--\s*binding_to\(idl,\s*(interface_name|method|attribute|const|class),\s*XPIDL_(\w+)\)\s*-->/;
 const WEBIDL_MARKER = /<!--\s*binding_to\(idl,\s*(class|method|attribute|const),\s*WEBIDL_(\w+)\)\s*-->/g;
+const JAVASCRIPT_SOURCE = /\.(?:[cm]?js|jsx)$/i;
 
 /** @param {import('./webidl').Availability} availability */
 function describeAvailability({ exposed, chromeOnly, secureContext, prefs }) {
@@ -61,14 +62,28 @@ function matchesRevision(root, revision, file, source) {
   }
 }
 
-/** @param {string} root @param {string} file @param {string} [revision] @param {number} [line] */
-function getSourceLink(root, file, revision, line) {
+/**
+ * @param {string} root
+ * @param {string} file
+ * @param {string} [revision]
+ * @param {number} [line]
+ * @param {'XPIDL' | 'JavaScript'} [kind]
+ */
+function getSourceLink(root, file, revision, line, kind = 'XPIDL') {
   const path = getRelativeSourcePath(root, file);
   if (!path) return;
 
   const sourcePath = path.split('/').map(encodeURIComponent).join('/');
   const destination = revision && line ? `rev/${revision}/${sourcePath}#${line}` : `source/${sourcePath}`;
-  return `[View XPIDL declaration on Searchfox](<https://searchfox.org/firefox-main/${destination}>)`;
+  return `[View ${kind} declaration on Searchfox](<https://searchfox.org/firefox-main/${destination}>)`;
+}
+
+/**
+ * @param {Pick<import('typescript').System, 'directoryExists' | 'fileExists'>} sys
+ * @param {string} directory
+ */
+function isFirefoxRoot(sys, directory) {
+  return sys.fileExists(`${directory}/moz.configure`) && sys.directoryExists(`${directory}/xpcom/idl-parser`);
 }
 
 /**
@@ -79,9 +94,7 @@ function findFirefoxRoot(sys, projectDirectory) {
   const absolutePath = sys.resolvePath(projectDirectory);
   let directory = sys.realpath?.(absolutePath) ?? absolutePath;
   while (true) {
-    if (sys.fileExists(`${directory}/moz.configure`) && sys.directoryExists(`${directory}/xpcom/idl-parser`)) {
-      return directory;
-    }
+    if (isFirefoxRoot(sys, directory)) return directory;
     const parent = sys.resolvePath(`${directory}/..`);
     if (parent === directory) return null;
     directory = parent;
@@ -300,6 +313,8 @@ function init({ typescript }) {
       let lookup;
       /** @type {ReturnType<typeof createWebIdlLookup> | undefined} */
       let webIdlLookup;
+      /** @type {{ root: string, revisions: WeakMap<import('typescript').SourceFile, boolean> } | undefined} */
+      let javascriptCheckout;
       /** @type {{ projectDirectory: string, linkedCheckout: string, sourceRoot?: string | null } | undefined} */
       let defaultCheckout;
 
@@ -326,6 +341,59 @@ function init({ typescript }) {
         return defaultCheckout.sourceRoot;
       }
 
+      /**
+       * @param {import('typescript').QuickInfo} original
+       * @param {string} fileName
+       * @param {number} position
+       */
+      function addJavaScriptSourceLink(original, fileName, position) {
+        const root = getFirefoxRoot();
+        if (!root) return original;
+        const canonicalRoot = sys.realpath?.(root) ?? root;
+        if (javascriptCheckout?.root !== canonicalRoot) {
+          if (!isFirefoxRoot(sys, canonicalRoot)) return original;
+          javascriptCheckout = { root: canonicalRoot, revisions: new WeakMap() };
+        }
+
+        const definitions = service.getDefinitionAtPosition(fileName, position);
+        if (!definitions?.length || definitions.some((definition) =>
+          definition.unverified || !JAVASCRIPT_SOURCE.test(definition.fileName) ||
+          !sys.fileExists(definition.fileName))) return original;
+
+        const first = definitions[0];
+        const file = sys.realpath?.(first.fileName) ?? first.fileName;
+        const relativePath = getRelativeSourcePath(canonicalRoot, file);
+        if (!relativePath || !JAVASCRIPT_SOURCE.test(file)) return original;
+        const directories = relativePath.split('/').slice(0, -1);
+        if (directories[0]?.startsWith('obj') || directories.some((directory) =>
+          directory === 'node_modules' || directory === '.git' || directory === '.hg' || directory.startsWith('obj-'))) {
+          return original;
+        }
+        if (definitions.slice(1).some((definition) =>
+          (sys.realpath?.(definition.fileName) ?? definition.fileName) !== file)) return original;
+
+        let line;
+        if (revision && definitions.every((definition) => definition.textSpan.start === first.textSpan.start)) {
+          const source = service.getProgram()?.getSourceFile(first.fileName);
+          if (source) {
+            let verified = javascriptCheckout.revisions.get(source);
+            if (verified === undefined) {
+              verified = matchesRevision(canonicalRoot, revision, file, source.text);
+              javascriptCheckout.revisions.set(source, verified);
+            }
+            if (verified) line = source.getLineAndCharacterOfPosition(first.textSpan.start).line + 1;
+          }
+        }
+
+        const link = getSourceLink(canonicalRoot, file, revision, line, 'JavaScript');
+        if (!link) return original;
+        const documentation = original.documentation ?? [];
+        return {
+          ...original,
+          documentation: [...documentation, { kind: 'text', text: documentation.length ? `\n\n${link}` : link }],
+        };
+      }
+
       /** @type {import('typescript').LanguageService['getQuickInfoAtPosition']} */
       function getQuickInfoAtPosition(fileName, position) {
         const original = service.getQuickInfoAtPosition(fileName, position);
@@ -337,8 +405,12 @@ function init({ typescript }) {
           const marker = documentation[index]?.text.match(XPIDL_MARKER);
           const webMarkers = marker ? [] : documentation.flatMap((part) => [...part.text.matchAll(WEBIDL_MARKER)]);
           const webMarker = webMarkers[0];
-          if (!marker && !webMarker && (original.kind !== typescript.ScriptElementKind.typeElement ||
-              documentation.some((part) => IDL_MARKER.test(part.text)))) return original;
+          if (!marker && !webMarker) {
+            if (documentation.some((part) => IDL_MARKER.test(part.text))) return original;
+            if (original.kind !== typescript.ScriptElementKind.typeElement) {
+              return addJavaScriptSourceLink(original, fileName, position);
+            }
+          }
 
           const program = service.getProgram();
           const sourceFile = program?.getSourceFile(fileName);
@@ -386,7 +458,7 @@ function init({ typescript }) {
 
           const binding = marker ? resolveBinding(checker, name, marker[1], marker[2]) : undefined;
           const target = marker ? binding?.target : resolveEnumAlias(checker, name);
-          if (!target) return original;
+          if (!target) return marker ? original : addJavaScriptSourceLink(original, fileName, position);
 
           const root = getFirefoxRoot();
           if (!root) {

@@ -456,13 +456,15 @@ test('discovers the nearest Firefox checkout lazily from a nested project', (t) 
 
   let fileProbes = 0;
   let directoryProbes = 0;
+  let idlScans = 0;
   const wrapped = plugin({}, {
     ...ts.sys,
     fileExists(file) { fileProbes++; return ts.sys.fileExists(file); },
     directoryExists(dir) { directoryProbes++; return ts.sys.directoryExists(dir); },
+    readDirectory(...args) { idlScans++; return ts.sys.readDirectory(...args); },
   }, directory);
   assert.deepEqual(hover(wrapped, 'local();', 'local'), hover(service, 'local();', 'local'));
-  assert.deepEqual([fileProbes, directoryProbes], [0, 0]);
+  assert.equal(idlScans, 0);
 
   const snippet = 'derived.app_version;';
   const original = hover(service, snippet, 'app_version');
