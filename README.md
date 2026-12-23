@@ -20,6 +20,76 @@ Download the `typescript-plugin-gecko-hover-docs-<version>.tgz` asset from
 when a release is available. To try the current source, run `npm pack`
 from this repository and use the tarball it creates.
 
+## Update Gecko Hover Docs
+
+[Get the new npm tarball](#get-the-npm-tarball). If your editor still loads
+`typescript-plugin-gecko-idl-docs`, follow the [package rename migration](#upgrade-an-existing-installation).
+
+### Update Zed
+
+For a tarball installation, use the `location` in your existing
+`vtsls.tsserver.globalPlugins` entry if the directory is dedicated to Gecko Hover
+Docs. npm can remove other plugins from a shared directory. If your location is
+shared, set `plugin_dir` to a new directory and set the Gecko Hover Docs entry's
+`location` to that directory after installing the tarball.
+
+```sh
+plugin_dir="/absolute/path/to/dedicated/plugin/directory"
+tarball="/path/to/new-plugin.tgz"
+mkdir -p "$plugin_dir" &&
+  npm install --prefix "$plugin_dir" --no-save --no-package-lock "$tarball" &&
+  npm list --prefix "$plugin_dir" --depth=0 typescript-plugin-gecko-hover-docs
+```
+
+Check that the listed version matches the tarball you installed.
+
+If Zed loads the plugin through a symlink, update the checkout it points to.
+If the checkout is on the branch you want to follow, run `git pull --ff-only`
+from the plugin checkout. Run `git log -1 --oneline` there to confirm the
+revision you wanted to load.
+
+Run `editor: restart language server` from Zed's command palette, then
+[verify the hover](#verify-the-hover).
+
+### Update VS Code
+
+For an installed VSIX, [prepare the wrapper](#prepare-a-local-extension) with
+the new tarball. Use the installed extension's `publisher` and `name`, and set
+the wrapper's `version` higher than the installed version. [Build and install
+the updated VSIX](#install-the-vsix) in the profile you use for Firefox. Confirm
+the wrapper version in that profile's extension list, then reload the window.
+
+For an Extension Development Host, install the new tarball in the directory
+you passed as `--extensionDevelopmentPath` when opening that window.
+
+```sh
+vscode_dir="/absolute/path/to/local-extension"
+tarball="/path/to/new-plugin.tgz"
+npm install --prefix "$vscode_dir" --ignore-scripts --no-package-lock --save-exact "$tarball" &&
+  npm list --prefix "$vscode_dir" --depth=0 typescript-plugin-gecko-hover-docs
+```
+
+Check that the listed version matches the tarball you installed.
+
+After either update, open a Firefox JavaScript file and run **TypeScript:
+Restart TS Server**, then [verify the hover](#verify-the-hover).
+
+### Check a tarball with the same version
+
+If a locally packed update has the same npm version as the previous build,
+compare the installed package to the new tarball. Set `install_dir` to the Zed
+plugin directory or the Extension Development Host wrapper directory, and use
+the same `tarball` path you installed from.
+
+```sh
+install_dir="/absolute/path/to/plugin-or-wrapper/directory"
+check_dir=$(mktemp -d) &&
+  tar -xzf "$tarball" -C "$check_dir" &&
+  diff -r "$check_dir/package" "$install_dir/node_modules/typescript-plugin-gecko-hover-docs"
+```
+
+An empty diff confirms the installed package contents match the tarball.
+
 ## Upgrade an existing installation
 
 The package and TypeScript plugin ID are now `typescript-plugin-gecko-hover-docs`.
@@ -28,20 +98,12 @@ name and update your editor's plugin registration.
 
 ### Zed
 
-1. For a tarball install, set `plugin_dir` to the existing `location` in your
-   Zed plugin entry and install the new tarball there.
-
-   ```sh
-   plugin_dir="/absolute/path/from/zed/plugin/location"
-   npm install --prefix "$plugin_dir" --no-save --no-package-lock "/path/to/new-plugin.tgz"
-   ```
-
+1. For a tarball install, follow the install steps in [Update Zed](#update-zed).
    If you use a checkout symlink, create a symlink named
-   `typescript-plugin-gecko-hover-docs` under that directory's `node_modules`
-   pointing to the plugin checkout.
+   `typescript-plugin-gecko-hover-docs` under the existing location's
+   `node_modules` pointing to the plugin checkout.
 2. In `vtsls.tsserver.globalPlugins`, replace the old plugin `name` with
-   `typescript-plugin-gecko-hover-docs`. Keep your `location` and Firefox SDK
-   settings.
+   `typescript-plugin-gecko-hover-docs`.
 3. Run `editor: restart language server` from the command palette.
 
 ### VS Code
@@ -178,13 +240,31 @@ npm install --prefix "$vscode_dir" --ignore-scripts --no-package-lock --save-exa
 
 ### Install the VSIX
 
-Package the wrapper in the same shell and install it in your regular VS Code
-profile. [Microsoft's VSIX packaging guide](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#packaging-extensions)
+Package the wrapper in the same shell. [Microsoft's VSIX packaging guide](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#packaging-extensions)
 
 ```sh
-(cd "$vscode_dir" && npx --yes @vscode/vsce package --allow-missing-repository --out "$vscode_dir/gecko-hover-docs.vsix") &&
-  code --install-extension "$vscode_dir/gecko-hover-docs.vsix"
+(cd "$vscode_dir" && npx --yes @vscode/vsce package --allow-missing-repository --out "$vscode_dir/gecko-hover-docs.vsix")
 ```
+
+Install into the VS Code profile you use for Firefox. For the default profile,
+run these commands.
+
+```sh
+code --install-extension "$vscode_dir/gecko-hover-docs.vsix" &&
+  code --list-extensions --show-versions
+```
+
+For a named profile, set `profile` to its name and pass it to both commands.
+
+```sh
+profile="Firefox Development"
+code --profile "$profile" --install-extension "$vscode_dir/gecko-hover-docs.vsix" &&
+  code --profile "$profile" --list-extensions --show-versions
+```
+
+Check that the list shows your wrapper's `publisher.name` at the version you
+packaged. If you use custom `--user-data-dir` or `--extensions-dir` options,
+pass the same options to both commands.
 
 If VS Code is open, run **Developer: Reload Window** after installation.
 
