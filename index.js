@@ -1,9 +1,19 @@
 const { execFileSync } = require('node:child_process');
 const { env } = require('node:process');
-const { createIdlLookup } = require('./xpidl');
+const { createIdlLookup, splitHoverDocumentation } = require('./xpidl');
 
 const IDL_MARKER = /<!--\s*binding_to\(idl,/;
 const XPIDL_MARKER = /<!--\s*binding_to\(idl,\s*(interface_name|method|attribute|const|class),\s*XPIDL_(\w+)\)\s*-->/;
+
+/** @param {import('typescript').JSDocTagInfo} tag */
+function getHoverTagKey({ name, text }) {
+  if (name === 'return' || name === 'returns') return 'returns';
+  if (name === 'param') {
+    const parameter = text?.find((part) => part.kind === 'parameterName')?.text ??
+      text?.map((part) => part.text).join('').trim().match(/^\S+/)?.[0];
+    if (parameter) return `param:${parameter.replace(/^\[([^=\]]+)(?:=[^\]]*)?\]$/, '$1')}`;
+  }
+}
 
 /** @param {string} root @param {string} file */
 function getRelativeSourcePath(root, file) {
@@ -193,7 +203,10 @@ function init({ typescript }) {
     for (const declaration of declarations) {
       const target = getTarget(declaration, kind);
       if (target && [target.interfaceName, target.enumName, target.memberName].filter(Boolean).join('_') === binding) {
-        return target;
+        const parameterNames = typescript.isMethodSignature(declaration)
+          ? declaration.parameters.flatMap(({ name }) => typescript.isIdentifier(name) ? [name.text] : [])
+          : [];
+        return { target, parameterNames };
       }
     }
   }
@@ -271,7 +284,8 @@ function init({ typescript }) {
           if (!name) return original;
 
           const checker = program.getTypeChecker();
-          const target = marker ? resolveBinding(checker, name, marker[1], marker[2]) : resolveEnumAlias(checker, name);
+          const binding = marker ? resolveBinding(checker, name, marker[1], marker[2]) : undefined;
+          const target = marker ? binding?.target : resolveEnumAlias(checker, name);
           if (!target) return original;
 
           const root = getFirefoxRoot();
@@ -284,21 +298,35 @@ function init({ typescript }) {
           }
           const declaration = lookup.getDeclaration(target);
           if (!declaration) return original;
-          const { comment, file, line } = declaration;
+          const { file, line } = declaration;
+          const { comment, tags } = splitHoverDocumentation(declaration.comment, binding?.parameterNames);
           const link = getSourceLink(root, file, revision, line);
-          if (!comment && !link) return original;
+          if (!comment && !link && !tags.length) return original;
 
           const updated = documentation.slice();
-          if (comment && marker) {
-            updated[index] = {
-              ...updated[index],
-              text: updated[index].text.replace(XPIDL_MARKER, () => comment),
-            };
+          if (declaration.comment && marker) {
+            const text = updated[index].text.replace(XPIDL_MARKER, () => comment);
+            if (text) updated[index] = { ...updated[index], text };
+            else updated.splice(index, 1);
           } else if (comment) {
             updated.push({ text: documentation.length ? `\n\n${comment}` : comment, kind: 'text' });
           }
           if (link) updated.push({ text: updated.length ? `\n\n${link}` : link, kind: 'text' });
-          return { ...original, documentation: updated };
+
+          const existingTags = original.tags ?? [];
+          const seenKeys = new Set(existingTags.map(getHoverTagKey));
+          const addedTags = tags.filter((tag) => {
+            const key = getHoverTagKey(tag);
+            if (!key) return true;
+            if (seenKeys.has(key)) return false;
+            seenKeys.add(key);
+            return true;
+          });
+          return {
+            ...original,
+            documentation: updated,
+            ...(addedTags.length ? { tags: [...existingTags, ...addedTags] } : {}),
+          };
         } catch {
           return original;
         }

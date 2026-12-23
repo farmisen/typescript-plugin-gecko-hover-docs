@@ -159,6 +159,24 @@ function local() {}
 local();
 `;
 
+const idlWithTags = idl.replace('/** Method description. */', `/**
+   * Method description.
+   *
+   * \`\`\`text
+   * @param example This is literal example text.
+   * \`\`\`
+   *
+   * @param {long} entry Some input.
+   *        Continued explanation.
+   *
+   *        - A supported value.
+   *          - A nested case.
+   * @param [out] spare The optional output.
+   * @return {long}
+   *   The result.
+   * @see Other API.
+   */`);
+
 function writeIdl(checkout, contents = idl) {
   const folder = path.join(checkout, 'xpcom');
   mkdirSync(folder, { recursive: true });
@@ -173,15 +191,15 @@ function writeFirefoxCheckout(root, description = 'Firefox checkout description.
   writeIdl(root, idl.replace('Attribute description.', description));
 }
 
-function fixture(t) {
+function fixture(t, { idlSource = idl, typeSource = generated } = {}) {
   const root = mkdtempSync(path.join(tmpdir(), 'xpidl-fixture-'));
   t.onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const checkout = path.join(root, '.firefox');
-  const idlPath = writeIdl(checkout);
+  const idlPath = writeIdl(checkout, idlSource);
   const projectDirectory = ts.server.toNormalizedPath(root);
   const file = ts.server.toNormalizedPath(path.join(root, 'probe.js'));
   const types = ts.server.toNormalizedPath(path.join(root, 'lib.gecko.xpcom.d.ts'));
-  const sources = { [file]: script, [types]: generated };
+  const sources = { [file]: script, [types]: typeSource };
   const readSource = (name) => sources[ts.server.toNormalizedPath(name)];
   const service = ts.createLanguageService({
     getCompilationSettings: () => ({ allowJs: true, checkJs: true, noLib: true }),
@@ -248,6 +266,67 @@ test('XPIDL hover resolves inherited members, declared and callable interfaces, 
     assert.equal(ts.displayPartsToString(updated?.documentation), withSourceLink(expected), snippet);
     assert.deepEqual({ ...updated, documentation: original.documentation }, original, snippet);
   }
+});
+
+test('formats XPIDL parameter and return tags while preserving multiline text and prose', (t) => {
+  const { service, plugin, hover } = fixture(t, { idlSource: idlWithTags });
+  const snippet = 'derived.register_chrome(1);';
+  const name = 'register_chrome';
+  const original = hover(service, snippet, name);
+  const { documentation, tags, ...shape } = hover(plugin(), snippet, name);
+  assert.deepEqual({ ...shape, documentation: undefined, tags: undefined },
+    { ...original, documentation: undefined, tags: undefined });
+  assert.equal(ts.displayPartsToString(documentation), withSourceLink([
+    'Method description.', '', '```text', '@param example This is literal example text.', '```', '', '@see Other API.',
+  ].join('\n')));
+  assert.deepEqual(tags.map((tag) => [tag.name, ts.displayPartsToString(tag.text)]), [
+    ['param', 'entry `long` Some input.\nContinued explanation.\n\n- A supported value.\n  - A nested case.'],
+    ['param', 'spare [out] The optional output.'],
+    ['return', '`long` The result.'],
+  ]);
+});
+
+test('structures punctuated parameter names and combines distinct return descriptions', (t) => {
+  const idlSource = idl.replace('/** Method description. */', `/**
+     * Method description.
+     * @param entry: Input value.
+     * @param spare, the optional output.
+     * @param x, y Coordinates for the operation.
+     * @return The result on success.
+     * @returns Zero on failure.
+     * @return The result on success.
+     */`);
+  const typeSource = generated.replace('register_chrome(entry: number): number;',
+    'register_chrome(entry: number, spare?: number, x?: number, y?: number): number;');
+  const { plugin, hover } = fixture(t, { idlSource, typeSource });
+  const updated = hover(plugin(), 'derived.register_chrome(1);', 'register_chrome');
+
+  assert.equal(ts.displayPartsToString(updated.documentation), withSourceLink('Method description.'));
+  assert.deepEqual(updated.tags.map((tag) => [tag.name, ts.displayPartsToString(tag.text)]), [
+    ['param', 'entry Input value.'],
+    ['param', 'spare the optional output.'],
+    ['param', 'x Coordinates for the operation.'],
+    ['param', 'y Coordinates for the operation.'],
+    ['return', 'The result on success.\n\nZero on failure.'],
+  ]);
+});
+
+test('keeps existing TypeScript tags and skips XPIDL entries that cover the same parameter or return', (t) => {
+  const typeSource = generated.replace('/** <!-- binding_to(idl, method, XPIDL_Base_Name_register_chrome) --> */', `/**
+     * Existing editor documentation.
+     * <!-- binding_to(idl, method, XPIDL_Base_Name_register_chrome) -->
+     * @param [entry=1] Existing parameter docs.
+     * @returns Existing return docs.
+     */`);
+  const { service, plugin, hover } = fixture(t, { idlSource: idlWithTags, typeSource });
+  const snippet = 'derived.register_chrome(1);';
+  const name = 'register_chrome';
+  const original = hover(service, snippet, name);
+  const updated = hover(plugin(), snippet, name);
+  assert.match(ts.displayPartsToString(updated.documentation), /Existing editor documentation\./);
+  assert.deepEqual(updated.tags.slice(0, 2), original.tags);
+  assert.deepEqual(updated.tags.map((tag) => tag.name), ['param', 'returns', 'param']);
+  assert.equal(ts.displayPartsToString(updated.tags[2].text), 'spare [out] The optional output.');
 });
 
 test('uses the generated enum marker for public type aliases', (t) => {

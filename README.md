@@ -6,6 +6,7 @@ This TypeScript language-service plugin adds XPIDL comments from a local Firefox
 checkout to XPCOM hovers in Zed and Visual Studio Code. **View XPIDL declaration
 on Searchfox** links to the declaring file's path in Searchfox's `firefox-main`
 tree. Paths from an older branch or a local patch may be absent from that tree.
+XPIDL parameter and return docs appear in the editor's usual hover format.
 
 ## Get the npm tarball
 
@@ -142,7 +143,8 @@ Open one of these Firefox files and hover the indicated symbol. In Zed, run
 | File | Symbol | Expected documentation |
 | --- | --- | --- |
 | `toolkit/mozapps/extensions/AddonManager.sys.mjs` | `version` in `Services.appinfo.version` | “The version of the XUL application.” |
-| `toolkit/components/extensions/Extension.sys.mjs` | `registerChrome` in `lazy.aomStartup.registerChrome` | The IDL docs for `entries`, including the locale and override forms. |
+| `toolkit/components/extensions/Extension.sys.mjs` | `registerChrome` in `lazy.aomStartup.registerChrome` | Parameter docs for `manifestURI` and `entries`, including the locale and override forms. |
+| `tools/@types/generated/lib.gecko.xpcom.d.ts` | `nsIFile.hostPath` | Return docs describing when the promise resolves or rejects. |
 
 See the [developer smoke test](https://github.com/farmisen/typescript-plugin-gecko-idl-docs/blob/main/docs/xpidl-hover-docs-brief.md#zed-smoke-test)
 for logging and troubleshooting steps.
